@@ -1,0 +1,240 @@
+{% extends "base.html" %}
+
+{% block title %}文件夹监听 - 巡检数据可视化{% endblock %}
+
+{% block content %}
+<h1 class="mb-4">文件夹监听 CSV 自动导入</h1>
+
+<div class="row g-4">
+    <div class="col-lg-5">
+        <!-- 运行状态 -->
+        <div class="card mb-3">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h5 class="card-title mb-0">运行状态</h5>
+                    <span id="status-badge" class="badge bg-secondary">加载中</span>
+                </div>
+                <table class="table table-sm mb-0" style="font-size:0.85rem;">
+                    <tbody>
+                        <tr><td class="text-muted" style="width:38%">监听目录</td><td id="st-dir" class="text-break">-</td></tr>
+                        <tr><td class="text-muted">目录有效</td><td id="st-dir-ok">-</td></tr>
+                        <tr><td class="text-muted">扫描间隔</td><td id="st-interval">-</td></tr>
+                        <tr><td class="text-muted">上次扫描</td><td id="st-last-scan">-</td></tr>
+                        <tr><td class="text-muted">待处理文件</td><td id="st-pending">-</td></tr>
+                        <tr><td class="text-muted">累计已处理</td><td id="st-processed">-</td></tr>
+                    </tbody>
+                </table>
+                <div class="d-flex gap-2 mt-3">
+                    <button id="btn-scan" class="btn btn-sm btn-primary">立即扫描</button>
+                    <span id="scan-status" class="import-status align-self-center"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 配置 -->
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">监听配置</h5>
+                <div class="mb-3">
+                    <label class="form-label">监听目录</label>
+                    <input type="text" class="form-control form-control-sm font-monospace" id="cfg-dir" placeholder="例如 D:\\监控导出\\日报">
+                    <small class="text-muted">监控软件的 CSV 导出目录。目录不存在时仅提示，不会报错。</small>
+                </div>
+                <div class="row">
+                    <div class="col-6 mb-3">
+                        <label class="form-label">扫描间隔（秒）</label>
+                        <input type="number" class="form-control form-control-sm" id="cfg-interval" min="5" max="3600" value="15">
+                    </div>
+                    <div class="col-6 mb-3">
+                        <label class="form-label">文件匹配</label>
+                        <input type="text" class="form-control form-control-sm font-monospace" id="cfg-pattern" value="*.csv">
+                        <small class="text-muted">通配符，如 区域监控点*.csv</small>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-6 mb-3">
+                        <label class="form-label">自动建对象的类型</label>
+                        <input type="text" class="form-control form-control-sm" id="cfg-dtype" value="监控">
+                    </div>
+                    <div class="col-6 mb-3 d-flex align-items-end">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="cfg-auto-create" checked>
+                            <label class="form-check-label" for="cfg-auto-create" style="font-size:0.85rem">区域无匹配时自动创建对象</label>
+                        </div>
+                    </div>
+                </div>
+                <div class="form-check form-switch mb-3">
+                    <input class="form-check-input" type="checkbox" id="cfg-enabled">
+                    <label class="form-check-label" for="cfg-enabled">启用监听（保存后立即生效，无需重启服务）</label>
+                </div>
+                <div class="form-check form-switch mb-3">
+                    <input class="form-check-input" type="checkbox" id="cfg-move" checked>
+                    <label class="form-check-label" for="cfg-move">导入后把文件移入 processed/ 子目录（失败移入 failed/）</label>
+                </div>
+                <button id="btn-save" class="btn btn-success btn-sm">保存配置</button>
+                <span id="save-status" class="import-status"></span>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-7">
+        <!-- 最近事件 -->
+        <div class="card mb-3">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h5 class="card-title mb-0">最近活动</h5>
+                    <button id="btn-refresh" class="btn btn-sm btn-outline-secondary">刷新</button>
+                </div>
+                <div id="events-list" style="max-height:260px;overflow:auto;">
+                    <div class="text-muted">暂无活动</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 待处理与最近导入 -->
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5 class="card-title">监听目录中的文件</h5>
+                <div id="pending-list" style="max-height:200px;overflow:auto;">
+                    <div class="text-muted">-</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title">支持格式</h5>
+                <p class="mb-2 text-muted" style="font-size:0.85rem">「区域汇总 CSV」——监控平台导出的区域在线状态统计，含以下表头列（<code>="值"</code> 包装自动剥离，UTF-8/GBK 编码自动识别）：</p>
+                <pre class="bg-light p-2 rounded mb-2" style="font-size:0.75rem;">所在区域,监控点总数,在线数,离线数,未检测数,白名单数,在线率
+中江县,696,607,89,0,0,87.21%</pre>
+                <ul class="mb-0 text-muted" style="font-size:0.82rem">
+                    <li>区域名匹配巡检对象（未匹配且开启自动创建时新建，记录时间取文件修改时间）</li>
+                    <li>结果判定优先用对象的指标阈值配置，无阈值时按在线率：&lt;90 异常、&lt;100 需关注、否则正常</li>
+                    <li>同一对象同一天相同指标不会重复导入；已处理文件移入 processed/ 后不会再次导入</li>
+                    <li>其他格式（智慧城管明细 CSV 等）请使用「导入导出」页手工导入</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    var escHtml = function(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); };
+
+    function loadStatus() {
+        fetch('/api/csv-watch/status').then(function(r){ return r.json(); }).then(function(st) {
+            var badge = document.getElementById('status-badge');
+            var enabled = st.config && st.config.enabled;
+            if (enabled && st.dir_exists) {
+                badge.className = 'badge bg-success'; badge.textContent = '监听中';
+            } else if (enabled) {
+                badge.className = 'badge bg-warning text-dark'; badge.textContent = '目录无效';
+            } else {
+                badge.className = 'badge bg-secondary'; badge.textContent = '已停用';
+            }
+            document.getElementById('st-dir').textContent = st.watch_dir || '（未配置）';
+            document.getElementById('st-dir-ok').textContent = st.dir_exists ? '是' : '否（目录不存在）';
+            document.getElementById('st-interval').textContent = (st.config.interval || 15) + ' 秒';
+            document.getElementById('st-last-scan').textContent = st.last_scan_at || '尚未扫描';
+
+            var pending = st.pending_files || [];
+            document.getElementById('st-pending').textContent = pending.length + ' 个';
+            var pl = document.getElementById('pending-list');
+            if (!pending.length) {
+                pl.innerHTML = '<div class="text-muted">监听目录中暂无待处理 CSV</div>';
+            } else {
+                pl.innerHTML = pending.map(function(f) {
+                    return '<div class="d-flex justify-content-between border-bottom py-1" style="font-size:0.8rem;">'
+                        + '<span class="text-truncate me-2">' + escHtml(f.name) + '</span>'
+                        + '<span class="text-muted flex-shrink-0">' + f.size + ' B · ' + escHtml(f.mtime) + '</span></div>';
+                }).join('');
+            }
+
+            document.getElementById('st-processed').textContent = st.processed_count + ' 个';
+            var events = st.events || [];
+            var el = document.getElementById('events-list');
+            if (!events.length) {
+                el.innerHTML = '<div class="text-muted">暂无活动</div>';
+            } else {
+                var colorMap = { import: 'text-success', error: 'text-danger', create: 'text-primary', skip: 'text-muted', warn: 'text-warning' };
+                el.innerHTML = events.map(function(e) {
+                    return '<div class="border-bottom py-1" style="font-size:0.8rem;">'
+                        + '<span class="text-muted me-2">' + escHtml(e.at) + '</span>'
+                        + '<span class="' + (colorMap[e.kind] || '') + '">' + escHtml(e.message) + '</span></div>';
+                }).join('');
+            }
+
+            if (!document.getElementById('cfg-dir').dataset.loaded) {
+                document.getElementById('cfg-dir').value = st.watch_dir || '';
+                document.getElementById('cfg-dir').dataset.loaded = '1';
+            }
+        }).catch(function() {
+            var badge = document.getElementById('status-badge');
+            badge.className = 'badge bg-danger'; badge.textContent = '加载失败';
+        });
+    }
+
+    function loadConfigForm() {
+        fetch('/api/csv-watch/status').then(function(r){ return r.json(); }).then(function(st) {
+            var c = st.config || {};
+            document.getElementById('cfg-dir').value = c.watch_dir || '';
+            document.getElementById('cfg-dir').dataset.loaded = '1';
+            document.getElementById('cfg-interval').value = c.interval || 15;
+            document.getElementById('cfg-pattern').value = c.file_pattern || '*.csv';
+            document.getElementById('cfg-dtype').value = c.device_type || '监控';
+            document.getElementById('cfg-auto-create').checked = !!c.auto_create_objects;
+            document.getElementById('cfg-enabled').checked = !!c.enabled;
+            document.getElementById('cfg-move').checked = !!c.move_processed;
+        });
+    }
+
+    document.getElementById('btn-save').addEventListener('click', function() {
+        var payload = {
+            watch_dir: document.getElementById('cfg-dir').value.trim(),
+            interval: parseInt(document.getElementById('cfg-interval').value, 10) || 15,
+            file_pattern: document.getElementById('cfg-pattern').value.trim() || '*.csv',
+            device_type: document.getElementById('cfg-dtype').value.trim() || '监控',
+            auto_create_objects: document.getElementById('cfg-auto-create').checked,
+            enabled: document.getElementById('cfg-enabled').checked,
+            move_processed: document.getElementById('cfg-move').checked
+        };
+        var st = document.getElementById('save-status');
+        st.textContent = '保存中...';
+        fetch('/api/csv-watch/config', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload)
+        }).then(function(r){ return r.json(); }).then(function() {
+            st.textContent = '已保存'; loadStatus();
+            setTimeout(function(){ st.textContent = ''; }, 2000);
+        }).catch(function() { st.textContent = '保存失败'; });
+    });
+
+    document.getElementById('btn-scan').addEventListener('click', function() {
+        var st = document.getElementById('scan-status');
+        st.textContent = '扫描中...';
+        fetch('/api/csv-watch/scan', { method: 'POST' })
+            .then(function(r){ return r.json(); })
+            .then(function(data) {
+                var res = data.result || {};
+                var parts = ['扫描 ' + res.scanned + ' 个', '导入 ' + res.imported + ' 条'];
+                if (res.created) parts.push('新建对象 ' + res.created);
+                if (res.skipped_dup) parts.push('重复跳过 ' + res.skipped_dup);
+                if (res.errors) parts.push('失败 ' + res.errors);
+                st.textContent = parts.join('，');
+                loadStatus();
+                setTimeout(function(){ st.textContent = ''; }, 4000);
+            }).catch(function() { st.textContent = '扫描失败'; });
+    });
+
+    document.getElementById('btn-refresh').addEventListener('click', loadStatus);
+
+    loadConfigForm();
+    loadStatus();
+    setInterval(loadStatus, 10000);
+})();
+</script>
+{% endblock %}

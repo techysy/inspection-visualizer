@@ -16,6 +16,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from models.inspection import SessionLocal, InspectionObject, InspectionRecord, Inspector, ObjectMetric, DailyListRecord, Ticket, TicketComment
 from config import data_file, data_subdir
+import csv_watch
 
 log_dir = data_subdir('log')
 log_dir.mkdir(exist_ok=True)
@@ -384,7 +385,8 @@ ADMIN_ROUTES = {'inspectors', 'inspector_add', 'inspector_edit', 'inspector_dele
                 'api_global_vars_save',
                 'api_dashboard_types_add', 'api_dashboard_types_update', 'api_dashboard_types_delete',
                 'api_dashboard_types_sync', 'api_dashboard_type_sync_single',
-                'ticket_delete', 'api_ticket_assign'}
+                'ticket_delete', 'api_ticket_assign',
+                'api_csv_watch_config', 'api_csv_watch_scan'}
 
 def _check_request_auth():
     """检查请求是否已认证（session 或请求体中的 username+password）"""
@@ -3034,6 +3036,33 @@ def api_records_import():
         session.close()
 
     return jsonify({'imported': imported, 'skipped': skipped, 'created': created})
+
+
+@main.route('/csv-watch')
+def csv_watch_page():
+    """文件夹监听导入管理页"""
+    return render_template('csv_watch.html')
+
+
+@main.route('/api/csv-watch/status', methods=['GET'])
+def api_csv_watch_status():
+    """文件夹监听运行状态"""
+    return jsonify(csv_watch.get_status())
+
+
+@main.route('/api/csv-watch/config', methods=['POST'])
+def api_csv_watch_config():
+    """保存文件夹监听配置"""
+    data = request.get_json() or {}
+    cfg = csv_watch.save_config(data)
+    return jsonify({'ok': True, 'config': cfg})
+
+
+@main.route('/api/csv-watch/scan', methods=['POST'])
+def api_csv_watch_scan():
+    """立即扫描一次监听文件夹"""
+    result = csv_watch.scan_once()
+    return jsonify({'ok': True, 'result': result})
 
 
 @main.route('/api/ocr', methods=['POST'])

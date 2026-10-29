@@ -4,7 +4,7 @@
 
 **IT运维巡检数据可视化 · 基于 OCR 截图识别的巡检记录管理工具：粘贴或框选巡检表单/仪表盘截图，自动提取指标并匹配巡检对象，记录结果并展示趋势图表**
 
-[![Version](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-3.6.0-2563eb)](ChangeLog.md)
+[![Version](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-3.7.0-2563eb)](ChangeLog.md)
 [![npm](https://img.shields.io/npm/v/@techysy/inspection-visualizer?label=npm&color=cb3837)](https://www.npmjs.com/package/@techysy/inspection-visualizer)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-339933?logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Flask-3.x-000000?logo=flask)](https://flask.palletsprojects.com/)
@@ -40,6 +40,7 @@
 - 🔍 **对象列表筛选**：对象管理页面输入名称/位置/分类实时筛选匹配的巡检对象
 - 🗂️ **历史记录按周折叠**：详情页历史记录按本周/上周/更早分组，上周及更早自动收起
 - 📥 **批量导入**：支持 Markdown 表格、CSV、JSON 格式，两步操作（识别预览 → 确认导入）
+- 📂 **文件夹监听导入**：轮询监听监控平台导出目录，发现新的区域汇总 CSV（在线状态统计）自动解析入库，对象自动匹配/创建、阈值判级、按天去重，文件导入后归档到 `processed/` 子目录
 - 🔧 **全局变量**：可配置 OCR 位置提取时的跳过关键词
 - 🚫 **位置匹配开关**：仪表盘类型可设置「不使用位置匹配」，仅通过类型分类匹配
 - 🔐 **密码登录鉴权**：系统启动后需密码登录，密码配置在 `.env` 文件中
@@ -477,13 +478,26 @@ sudo systemctl start inspection-tracker
 - 📄 **JSON** — 结构化数据，包含点位信息和巡检记录
 - 🌐 **HTML** — 自包含单文件，内联 CSS + Chart.js，可部署到 GitHub Pages
 
+### 📂 文件夹监听导入（管理员）
+
+访问 `/csv-watch` 配置。把监控平台「区域在线状态统计」的 CSV 导出目录交给系统监听后，无需人工操作即可持续入库：
+
+1. **监听目录**：填写监控软件的 CSV 导出路径（支持网络共享盘），设置扫描间隔（默认 15 秒）
+2. **自动导入**：后台线程发现新 CSV（连续两轮扫描确认文件已写完）后自动解析——格式同「导入导出」页的区域汇总 CSV，`="值"` 包装与 GBK/UTF-8 编码自动处理
+3. **对象匹配**：按区域名匹配巡检对象，无匹配时自动创建（类型可配置，默认「监控」）；同文件内短名不会被子串误合并
+4. **结果判定**：优先用对象指标阈值配置，未配置时按在线率 <90 异常 / <100 需关注 / 否则正常；记录时间取文件修改时间
+5. **防重复**：已处理文件移入监听目录的 `processed/` 子目录（解析失败移入 `failed/`），同一对象同一天相同指标不会重复入库；服务重启后依然不会重复导入
+
+支持通过 `CSV_WATCH_DIR` / `CSV_WATCH_ENABLED` / `CSV_WATCH_INTERVAL` 环境变量或 `.env` 提供初始配置。
+
 ## 📁 项目结构
 
 ```
 inspection-visualizer/
 ├── app.py                  # Flask 入口（开发服务器 / waitress 生产服务器切换）
 ├── app_factory.py          # Flask 工厂（init_db + 蓝图注册）
-├── app_routes.py           # 路由（鉴权/首页/详情/OCR/指标API/导出/备份）
+├── app_routes.py           # 路由（鉴权/首页/详情/OCR/指标API/导出/备份/文件夹监听）
+├── csv_watch.py            # CSV 文件夹监听自动导入（后台轮询线程）
 ├── config.py               # 配置（.env 加载、数据目录注入、DB URI、上传上限）
 ├── ocr.py                  # OCR 独立启动器（--debug 调试用）
 ├── requirements.txt        # Python 依赖

@@ -54,6 +54,9 @@
                         <a class="nav-link {% if request.endpoint == 'main.bulk_import' %}active{% endif %}" href="/import">导入导出</a>
                     </li>
                     <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.csv_watch_page' %}active{% endif %}" href="/csv-watch">文件夹监听</a>
+                    </li>
+                    <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'main.objects' %}active{% endif %}" href="/objects">对象管理</a>
                     </li>
                     {% endif %}
