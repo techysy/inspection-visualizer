@@ -223,7 +223,14 @@ function createWindow() {
         return { action: 'deny' };
     });
     win.webContents.on('will-navigate', (e, url) => {
-        if (!url.startsWith(BASE_URL)) {
+        // 精确校验同源（hostname+port），避免 startsWith 被 http://127.0.0.1:5001.evil.com 绕过
+        let sameOrigin = false;
+        try {
+            const u = new URL(url);
+            const b = new URL(BASE_URL);
+            sameOrigin = u.protocol === b.protocol && u.hostname === b.hostname && u.port === b.port;
+        } catch { sameOrigin = false; }
+        if (!sameOrigin) {
             e.preventDefault();
             if (/^https?:/i.test(url)) shell.openExternal(url);
         }

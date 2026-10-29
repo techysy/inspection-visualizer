@@ -103,6 +103,48 @@ class DailyListRecord(Base):
     )
 
 
+class Ticket(Base):
+    """工单"""
+    __tablename__ = 'tickets'
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), nullable=False)              # 标题
+    description = Column(Text)                               # 问题描述
+    status = Column(String(20), default='open', nullable=False)
+    # open=待处理 / in_progress=处理中 / pending=挂起 / resolved=已解决 / closed=已关闭
+    priority = Column(String(20), default='medium', nullable=False)
+    # low / medium / high / critical
+    object_id = Column(Integer, ForeignKey('inspection_objects.id'))        # 关联巡检对象（可选）
+    record_id = Column(Integer, ForeignKey('inspection_records.id'))        # 关联巡检记录（可选，异常转工单）
+    created_by_id = Column(Integer, ForeignKey('inspectors.id'))            # 创建人
+    assigned_to_id = Column(Integer, ForeignKey('inspectors.id'))           # 负责人
+    result_note = Column(Text)                               # 处理结果
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+    resolved_at = Column(DateTime)                           # 解决/关闭时间
+
+    inspection_object = relationship('InspectionObject')
+    inspection_record = relationship('InspectionRecord')
+    creator = relationship('Inspector', foreign_keys=[created_by_id])
+    assignee = relationship('Inspector', foreign_keys=[assigned_to_id])
+    comments = relationship('TicketComment', back_populates='ticket',
+                            cascade='all, delete-orphan', order_by='TicketComment.created_at')
+
+
+class TicketComment(Base):
+    """工单评论/处理记录"""
+    __tablename__ = 'ticket_comments'
+
+    id = Column(Integer, primary_key=True)
+    ticket_id = Column(Integer, ForeignKey('tickets.id'), nullable=False)
+    author_id = Column(Integer, ForeignKey('inspectors.id'))
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    ticket = relationship('Ticket', back_populates='comments')
+    author = relationship('Inspector')
+
+
 def init_db():
     Base.metadata.create_all(engine)
 

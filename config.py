@@ -83,6 +83,8 @@ class Config:
     APP_PASSWORD_IS_DEFAULT = not os.environ.get('APP_PASSWORD')
     DEBUG = False
     SCRAPER_CWD = str(BASE_DIR)
+    # 请求体上限：OCR/截图备份以 base64 传输图片，64MB 足够且防滥用
+    MAX_CONTENT_LENGTH = 64 * 1024 * 1024
 
 class DevelopmentConfig(Config):
     DEBUG = True

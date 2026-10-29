@@ -282,9 +282,9 @@ function showResultItems(ocrItems) {
 
     html += `<div class="result-group">`;
     html += `<div class="result-group-header">
-      <span class="result-group-name">${label}</span>
-      ${location ? `<span class="result-group-loc">${location}</span>` : ''}
-      ${result ? `<span class="result-tag ${resultClass}">${result}</span>` : ''}
+      <span class="result-group-name">${escHtml(label)}</span>
+      ${location ? `<span class="result-group-loc">${escHtml(location)}</span>` : ''}
+      ${result ? `<span class="result-tag ${resultClass}">${escHtml(result)}</span>` : ''}
     </div>`;
 
     const metrics = item.metrics || {};

@@ -1,5 +1,51 @@
 # 📋 更新日志
 
+## [3.6.0] - 2026-09-28
+
+> 本版主题：**工单系统**。基于现有巡检人员账号体系新增异常工单跟踪：巡检记录一键转工单、状态流转留痕、负责人指派与处理记录协作，形成「发现异常 → 建单 → 处理 → 解决」闭环。新表由 `init_db` 自动创建，升级后重启即用，无手工迁移。
+
+### ✨ 新增
+
+- **工单管理页面（`/tickets`，所有登录用户可用）**：状态筛选 tab（待处理/处理中/挂起/已解决/已关闭，带数量徽标）、优先级筛选、只看我的；新建工单支持标题/描述/优先级（低/中/高/紧急）/关联巡检对象/指派负责人，深度链接巡检对象数据模型。
+- **巡检记录一键转工单**：对象详情页每条巡检记录新增「转工单」按钮，自动以「日期 + 巡检结果 + 对象名」生成标题、携带记录上下文（结果/巡检人/状态详情/备注）写入描述、关联对象与记录 ID，默认高优先级——异常记录从此有处可追。
+- **工单状态流转**：五种状态（open → in_progress / pending → resolved → closed）；转为已解决/已关闭自动记录解决时间，回退自动清除；每次流转自动写入处理记录（操作人 + 备注），全程可追溯。权限：管理员、负责人或创建人可变更，其他用户 403。
+- **工单评论与指派**：所有登录用户可添加处理记录；管理员可指派/更换负责人（指派动作同样写入处理记录）、删除工单（`ticket_delete` 已纳入 `ADMIN_ROUTES` 管理员白名单）。
+- **数据模型**：新增 `tickets`（工单：状态/优先级/关联对象与记录/创建人/负责人/处理结果/解决时间）与 `ticket_comments`（处理记录，级联删除）两张表，创建人/负责人复用 `inspectors` 账号体系。
+
+### 🔐 权限设计
+
+| 操作 | 权限 |
+|---|---|
+| 创建工单 / 查看列表与详情 / 添加评论 | 所有登录用户 |
+| 变更状态（含填写处理结果） | 管理员、负责人、创建人 |
+| 指派负责人 / 删除工单 | 仅管理员 |
+
+## [3.5.2] - 2026-09-28
+
+> 本版主题：**安全审计加固**。修复安全审查发现的两处可被普通登录用户利用的漏洞（`eval` 公式远程代码执行、截图备份接口路径遍历），补齐管理员鉴权覆盖，前端/扩展 XSS 加固与若干 bug 修复。不改变任何用户可见功能，普通单管理员（`APP_PASSWORD`）部署完全无感。
+
+### 🔒 安全
+
+- **[重要] 公式计算 `eval` 远程代码执行（RCE）**：仪表盘类型的计算公式（`calc_config` / 计算类别）此前经 `eval()` 直接求值，其中三处完全没有限制（[app_routes.py](app_routes.py) 原第 923 行），而写入公式的 `/api/dashboard-types` POST 接口不在管理员白名单——任何登录用户都能写入 `__import__('os')…` 形态的公式实现任意代码执行。现改为基于 `ast` 的白名单求值器 `_safe_eval_expr()`：仅允许 `+ - * / // % **` 与括号、数值常量和白名单变量，拒绝属性链、函数调用、字符串等一切其他语法，并对幂运算指数与结果量级设上限（防 `9**9**9` 资源耗尽）。三处调用点全部替换。
+- **[重要] 截图备份接口任意文件写入（路径遍历）**：`/api/backup-screenshot` 的 `date_folder` / `filename` 此前取自请求体直接拼路径后 `write_bytes`，未过滤 `..`，登录用户可写任意路径任意文件（如覆盖数据目录 `.env`）。现做四层校验：日期目录仅允许 8 位数字、文件名经 `secure_filename` 清洗、目标目录与文件 `resolve()` 后强制校验仍在 `backup/` 内、base64 解码失败返回 400。
+- **管理员鉴权覆盖补齐**：`ADMIN_ROUTES` 白名单此前漏掉一批破坏性接口，普通巡检人员账号即可调用。现纳入管理员权限：删除巡检记录（`api_inspection_history_delete`）、批量回填/清理/计算改写记录（`api_records_backfill*` / `api_records_cleanup` / `api_records_compute` / `api_reevaluate`）、OCR 配置写入（`api_ocr_config_apply` / `api_ocr_config_save`）、全局变量写入（`api_global_vars_save`）、仪表盘类型增删改与同步（`api_dashboard_types_add/update/delete` / `api_dashboard_types_sync` / `api_dashboard_type_sync_single`）。只读 GET 接口保持对全部登录用户开放；用 `APP_PASSWORD` 登录的账号本就是管理员，不受影响。
+- **登录页初始密码提示仅对本机显示**：未配置 `APP_PASSWORD` 时，随机初始密码此前直接渲染在登录页，而桌面版/CLI 版默认监听 `0.0.0.0`，局域网内任何人打开登录页即可获得管理员凭据。现改为**仅当请求来自本机回环地址（`127.0.0.1` / `::1`）时**显示该提示，局域网访问不再泄露；初始密码仍可通过数据目录 `initial_password.txt` 与本机控制台获取。
+- **请求体大小上限**：新增 `MAX_CONTENT_LENGTH = 64MB`（[config.py](config.py)），防止无限制上传拖垮服务；OCR / 截图备份以 base64 传输图片，64MB 余量充足。
+- **OCR 临时文件泄漏**：`/api/ocr` 与 `/api/ocr_test` 的临时图片文件此前在 OCR 抛异常时不会清理（`unlink` 在 `try` 内、异常直接返回）。现改为内层 `try/finally` 保证任何路径都删除临时文件。
+- **Chrome 扩展 XSS**：识别结果弹窗中 OCR 返回的 `label` / `location` / `result` 此前未转义直接拼入 `innerHTML`（[chrome-extension/popup.js](chrome-extension/popup.js)），现统一经 `escHtml()` 转义。
+- **确认弹窗 XSS**：`showConfirm(message)` 此前把 `message` 未转义拼入 `innerHTML`（[templates/base.html](templates/base.html)），现改用 DOM API `textContent` 构建。
+- **Electron 导航校验绕过**：桌面版窗口 `will-navigate` 此前用 `url.startsWith(BASE_URL)` 判断同源，`http://127.0.0.1:5001.evil.com` 即可绕过把主窗口导向任意外站（[desktop/main.js](desktop/main.js)）。现改为解析 URL 后精确比对协议、主机名与端口。
+- **CLI 打开浏览器命令注入面**：`openBrowser` 此前用字符串拼接 `exec()` 执行 `start "" "<url>"`（[cli/src/server.js](cli/src/server.js)），URL 可控时存在命令注入面。现改为 `spawn` 数组参数，URL 不经 shell 解释。
+
+### 🐛 修复
+
+- **批量保存时 `matched_dtype` 未定义导致 500**：`api_save` 批量保存路径中，当记录未关联仪表盘类型（`dashboard_type_id` 为空）时，`matched_dtype` 变量从未赋值，后续引用直接 `NameError`（[app_routes.py](app_routes.py) 原第 3924 / 4001 行）。现加载前初始化为 `None`，引用处均判空。
+
+### 📝 文档
+
+- **README 全面改版**（参考 10router 风格）：新增居中标题与版本/平台/许可证 badge、多形态下载与部署速查表、安全模型章节（鉴权体系、默认密码机制、管理员权限边界）、补齐项目结构树（desktop / cli / integrations / docs）、修正重复条目与过时描述。
+- **ChangeLog 规范化**：条目格式对齐 10router（版本块 + 主题句 + 🔒安全 / ✨新增 / 🐛修复 / 📝文档 分节）。
+
 ## [3.5.1] - 2026-09-02
 
 ### ✨ 新增

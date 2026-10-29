@@ -1,0 +1,372 @@
+{% extends "base.html" %}
+
+{% block title %}工单管理 - 巡检数据可视化{% endblock %}
+
+{% block content %}
+<div class="mb-5 d-flex justify-content-between align-items-start flex-wrap gap-3">
+    <div>
+        <h1 class="mb-2">工单管理</h1>
+        <p class="text-muted">巡检异常跟踪与处理协作</p>
+    </div>
+    <div>
+        <button class="store-add-btn" data-bs-toggle="modal" data-bs-target="#createModal">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:6px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            新建工单
+        </button>
+    </div>
+</div>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+        {% for category, message in messages %}
+            <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+                {{ message }}
+                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+            </div>
+        {% endfor %}
+    {% endif %}
+{% endwith %}
+
+{# ── 筛选栏 ── #}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <a class="ticket-tab {% if not status_filter and not mine_only %}ticket-tab-active{% endif %}"
+       href="{{ url_for('main.tickets_page') }}">全部 <span class="ticket-tab-count">{{ tickets|length }}</span></a>
+    {% for st, label in status_labels.items() %}
+    <a class="ticket-tab {% if status_filter == st %}ticket-tab-active{% endif %}"
+       href="{{ url_for('main.tickets_page', status=st, priority=priority_filter or none) }}">
+        {{ label }} <span class="ticket-tab-count">{{ status_counts.get(st, 0) }}</span>
+    </a>
+    {% endfor %}
+    <span class="flex-grow-1"></span>
+    <select id="priority-filter" class="form-select form-select-sm" style="width:auto;background:var(--bg-input);border:1px solid var(--border-input);color:var(--text);border-radius:10px;">
+        <option value="">全部优先级</option>
+        {% for p, label in priority_labels.items() %}
+        <option value="{{ p }}" {% if priority_filter == p %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+    <a class="ticket-tab {% if mine_only %}ticket-tab-active{% endif %}"
+       href="{{ url_for('main.tickets_page', mine='0' if mine_only else '1', status=status_filter or none, priority=priority_filter or none) }}">只看我的</a>
+</div>
+
+{# ── 工单列表 ── #}
+{% if tickets %}
+<div class="ticket-list">
+    {% for t in tickets %}
+    <div class="ticket-row" onclick="openTicket({{ t.id }})">
+        <div class="d-flex align-items-center gap-2 flex-wrap" style="min-width:0;">
+            <span class="ticket-pr ticket-pr-{{ t.priority }}">{{ priority_labels.get(t.priority, t.priority) }}</span>
+            <span class="badge ticket-st ticket-st-{{ t.status }}">{{ status_labels.get(t.status, t.status) }}</span>
+            <span class="ticket-title">{{ t.title }}</span>
+        </div>
+        <div class="d-flex align-items-center gap-3 flex-wrap" style="font-size:0.8rem;color:var(--text-muted);">
+            {% if t.inspection_object %}<span title="关联对象">🔗 {{ t.inspection_object.name }}</span>{% endif %}
+            <span>👤 {{ t.creator.name if t.creator else '管理员' }}</span>
+            {% if t.assignee %}<span>👉 {{ t.assignee.name }}</span>{% endif %}
+            <span>💬 {{ t.comments|length }}</span>
+            <span>{{ t.updated_at.strftime('%m-%d %H:%M') if t.updated_at }}</span>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="text-center py-5" style="color:var(--text-muted);">
+    <p style="font-size:1.1rem;">暂无工单</p>
+    <p>发现异常时点击「新建工单」，或在巡检记录上点击「转工单」</p>
+</div>
+{% endif %}
+
+{# ── 新建工单弹窗 ── #}
+<div class="modal fade" id="createModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content" style="background: var(--bg-modal); border: 1px solid var(--border); border-radius: 16px;">
+            <div class="modal-header" style="border-bottom: 1px solid var(--border); padding: 1.25rem 1.5rem;">
+                <h5 class="modal-title" style="color: var(--text-heading); font-weight: 600;">新建工单</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" style="padding: 1.5rem;">
+                <div class="mb-3">
+                    <label class="form-label" style="color: var(--text-secondary); font-size: 0.85rem;">标题 *</label>
+                    <input type="text" class="form-control" id="tk-title" maxlength="200" style="background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text); border-radius: 10px; padding: 0.6rem 1rem;">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" style="color: var(--text-secondary); font-size: 0.85rem;">问题描述</label>
+                    <textarea class="form-control" id="tk-desc" rows="3" style="background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text); border-radius: 10px; padding: 0.6rem 1rem;"></textarea>
+                </div>
+                <div class="row">
+                    <div class="col-6 mb-3">
+                        <label class="form-label" style="color: var(--text-secondary); font-size: 0.85rem;">优先级</label>
+                        <select id="tk-priority" class="form-control" style="background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text); border-radius: 10px; padding: 0.6rem 1rem;">
+                            {% for p, label in priority_labels.items() %}
+                            <option value="{{ p }}" {% if p == 'medium' %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-6 mb-3">
+                        <label class="form-label" style="color: var(--text-secondary); font-size: 0.85rem;">负责人{% if not current_is_admin %}<small style="color:var(--text-faint);">（管理员可指派）</small>{% endif %}</label>
+                        <select id="tk-assignee" class="form-control" {% if not current_is_admin %}disabled{% endif %} style="background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text); border-radius: 10px; padding: 0.6rem 1rem;">
+                            <option value="">暂不指派</option>
+                            {% for ins in inspectors %}
+                            <option value="{{ ins.id }}">{{ ins.name }}{% if ins.team %}（{{ ins.team }}）{% endif %}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="mb-0">
+                    <label class="form-label" style="color: var(--text-secondary); font-size: 0.85rem;">关联巡检对象</label>
+                    <select id="tk-object" class="form-control" style="background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text); border-radius: 10px; padding: 0.6rem 1rem;">
+                        <option value="">不关联</option>
+                    </select>
+                </div>
+                <input type="hidden" id="tk-record-id" value="">
+            </div>
+            <div class="modal-footer" style="border-top: 1px solid var(--border); padding: 1rem 1.5rem;">
+                <button type="button" class="btn" data-bs-dismiss="modal" style="background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 10px; padding: 0.5rem 1.25rem;">取消</button>
+                <button type="button" class="btn" onclick="submitCreate()" style="background: var(--primary); color: #fff; border: none; border-radius: 10px; padding: 0.5rem 1.5rem; font-weight: 500;">创建</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# ── 工单详情弹窗 ── #}
+<div class="modal fade" id="detailModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content" style="background: var(--bg-modal); border: 1px solid var(--border); border-radius: 16px;">
+            <div class="modal-header" style="border-bottom: 1px solid var(--border); padding: 1.25rem 1.5rem;">
+                <h5 class="modal-title" id="dt-title" style="color: var(--text-heading); font-weight: 600;"></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" style="padding: 1.5rem;">
+                <div id="dt-meta" class="d-flex flex-wrap gap-2 mb-3"></div>
+                <p id="dt-desc" style="color: var(--text); white-space: pre-wrap; font-size: 0.92rem;"></p>
+                <p id="dt-result" class="mt-2 mb-0" style="color: var(--text-secondary); font-size: 0.85rem;"></p>
+
+                <hr style="border-color: var(--border);">
+                <div id="dt-admin-tools" class="d-flex flex-wrap gap-2 align-items-center mb-3" style="display:none !important;">
+                    <select id="dt-assign-select" class="form-control form-control-sm" style="width:auto;background:var(--bg-input);border:1px solid var(--border-input);color:var(--text);border-radius:10px;">
+                        <option value="">指派负责人…</option>
+                        {% for ins in inspectors %}
+                        <option value="{{ ins.id }}">{{ ins.name }}</option>
+                        {% endfor %}
+                    </select>
+                    <button class="btn btn-sm" onclick="submitAssign()" style="background:var(--bg-elevated);color:var(--text-secondary);border:1px solid var(--border);border-radius:10px;">指派</button>
+                    <span class="flex-grow-1"></span>
+                    <button class="btn btn-sm" onclick="deleteTicket()" style="background:transparent;color:#ef4444;border:1px solid #ef444455;border-radius:10px;">删除工单</button>
+                </div>
+
+                <div id="dt-status-tools" class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                    <span style="font-size:0.85rem;color:var(--text-muted);">状态流转：</span>
+                    <div id="dt-status-buttons" class="d-flex flex-wrap gap-2"></div>
+                </div>
+
+                <h6 style="color: var(--text-heading); font-weight: 600;">处理记录</h6>
+                <div id="dt-comments" class="ticket-comments mb-3"></div>
+                <div class="d-flex gap-2">
+                    <textarea id="dt-comment-input" class="form-control" rows="2" placeholder="添加处理记录…" style="background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text); border-radius: 10px; padding: 0.5rem 0.75rem; font-size: 0.88rem;"></textarea>
+                    <button class="btn align-self-end" onclick="submitComment()" style="background: var(--primary); color: #fff; border: none; border-radius: 10px; padding: 0.5rem 1.1rem; white-space:nowrap;">发送</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_css %}
+<style>
+.ticket-tab{padding:0.35rem 0.9rem;border-radius:999px;font-size:0.85rem;color:var(--text-secondary);text-decoration:none;border:1px solid var(--border);transition:all .15s;}
+.ticket-tab:hover{color:var(--text);border-color:var(--border-hover);}
+.ticket-tab-active{background:var(--primary);color:#fff;border-color:var(--primary);}
+.ticket-tab-count{opacity:0.75;font-size:0.78rem;margin-left:2px;}
+.ticket-list{display:flex;flex-direction:column;gap:0.6rem;}
+.ticket-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;background:var(--bg-card);border:1px solid var(--border);border-radius:14px;padding:0.85rem 1.1rem;cursor:pointer;transition:all .15s;}
+.ticket-row:hover{border-color:var(--border-hover);transform:translateY(-1px);}
+.ticket-title{color:var(--text);font-size:0.92rem;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:26rem;}
+.ticket-pr{padding:0.1rem 0.55rem;border-radius:999px;font-size:0.75rem;font-weight:600;}
+.ticket-pr-low{background:rgba(107,114,128,0.15);color:#6b7280;}
+.ticket-pr-medium{background:rgba(59,130,246,0.15);color:#3b82f6;}
+.ticket-pr-high{background:rgba(245,158,11,0.18);color:#f59e0b;}
+.ticket-pr-critical{background:rgba(239,68,68,0.18);color:#ef4444;}
+.ticket-st{font-size:0.75rem;width:auto;padding:0.15rem 0.5rem;}
+.ticket-st-open{background:rgba(59,130,246,0.15);color:#3b82f6;}
+.ticket-st-in_progress{background:rgba(245,158,11,0.18);color:#f59e0b;}
+.ticket-st-pending{background:rgba(139,92,246,0.18);color:#8b5cf6;}
+.ticket-st-resolved{background:rgba(34,197,94,0.15);color:#22c55e;}
+.ticket-st-closed{background:rgba(107,114,128,0.15);color:#6b7280;}
+.ticket-comments{max-height:16rem;overflow-y:auto;display:flex;flex-direction:column;gap:0.5rem;}
+.ticket-comment{background:var(--bg-elevated);border:1px solid var(--border);border-radius:12px;padding:0.6rem 0.85rem;}
+.ticket-comment-meta{font-size:0.75rem;color:var(--text-muted);margin-bottom:0.25rem;}
+.ticket-comment-content{font-size:0.87rem;color:var(--text);white-space:pre-wrap;word-break:break-word;}
+</style>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function escHtml(s){var d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
+
+var STATUS_LABELS = {{ status_labels | tojson }};
+var PRIORITY_LABELS = {{ priority_labels | tojson }};
+var STATUS_ORDER = ['open', 'in_progress', 'pending', 'resolved', 'closed'];
+var currentTicketId = null;
+var currentIsAdmin = {{ 'true' if current_is_admin else 'false' }};
+
+// 优先级筛选
+document.getElementById('priority-filter').addEventListener('change', function() {
+    var p = this.value;
+    var url = new URL(window.location.href);
+    if (p) { url.searchParams.set('priority', p); } else { url.searchParams.delete('priority'); }
+    window.location.href = url.toString();
+});
+
+// 新建工单：加载对象列表
+document.getElementById('createModal').addEventListener('show.bs.modal', function() {
+    fetch('/api/objects/list').then(function(r){return r.json();}).then(function(data){
+        var sel = document.getElementById('tk-object');
+        var first = sel.options[0];
+        sel.innerHTML = ''; sel.appendChild(first);
+        (data.objects || data || []).forEach(function(o){
+            var opt = document.createElement('option');
+            opt.value = o.id;
+            opt.textContent = o.name + (o.location ? '（' + o.location + '）' : '');
+            sel.appendChild(opt);
+        });
+    }).catch(function(){});
+});
+
+function submitCreate() {
+    var title = document.getElementById('tk-title').value.trim();
+    if (!title) { alert('请填写工单标题'); return; }
+    var body = {
+        title: title,
+        description: document.getElementById('tk-desc').value.trim(),
+        priority: document.getElementById('tk-priority').value,
+        object_id: document.getElementById('tk-object').value || null,
+        record_id: document.getElementById('tk-record-id').value || null
+    };
+    if (currentIsAdmin) {
+        body.assigned_to_id = document.getElementById('tk-assignee').value || null;
+    }
+    fetch('/api/tickets', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+    }).then(function(r){return r.json().then(function(d){return {ok: r.ok, data: d};});})
+    .then(function(res){
+        if (res.ok && res.data.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('createModal')).hide();
+            window.location.reload();
+        } else {
+            alert(res.data.error || '创建失败');
+        }
+    }).catch(function(){ alert('创建失败'); });
+}
+
+function openTicket(id) {
+    currentTicketId = id;
+    fetch('/api/tickets/' + id).then(function(r){return r.json();}).then(function(t){
+        if (t.error) { alert(t.error); return; }
+        renderDetail(t);
+        new bootstrap.Modal(document.getElementById('detailModal')).show();
+    });
+}
+
+function renderDetail(t) {
+    document.getElementById('dt-title').textContent = '#' + t.id + ' ' + t.title;
+    document.getElementById('dt-desc').textContent = t.description || '（无描述）';
+    document.getElementById('dt-desc').style.display = t.description ? '' : 'none';
+
+    var meta = '';
+    meta += '<span class="ticket-pr ticket-pr-' + t.priority + '">' + escHtml(t.priority_label) + '</span>';
+    meta += '<span class="badge ticket-st ticket-st-' + t.status + '">' + escHtml(t.status_label) + '</span>';
+    if (t.object_name) meta += '<span class="film-tag tag-type">🔗 ' + escHtml(t.object_name) + '</span>';
+    meta += '<span class="film-tag tag-format">创建 ' + escHtml(t.created_by) + ' · ' + escHtml(t.created_at) + '</span>';
+    if (t.assigned_to) meta += '<span class="film-tag tag-format">负责人 ' + escHtml(t.assigned_to) + '</span>';
+    if (t.resolved_at) meta += '<span class="film-tag tag-format">解决于 ' + escHtml(t.resolved_at) + '</span>';
+    document.getElementById('dt-meta').innerHTML = meta;
+
+    document.getElementById('dt-result').textContent = t.result_note ? '处理结果：' + t.result_note : '';
+    document.getElementById('dt-result').style.display = t.result_note ? '' : 'none';
+
+    // 管理员工具
+    document.getElementById('dt-admin-tools').style.display = currentIsAdmin ? 'flex' : 'none';
+    var assignSel = document.getElementById('dt-assign-select');
+    assignSel.value = t.assigned_to_id || '';
+
+    // 状态流转按钮（关闭弹窗里的创建者/负责人限制在服务端校验）
+    var btns = '';
+    STATUS_ORDER.forEach(function(st){
+        if (st === t.status) return;
+        btns += '<button class="btn btn-sm ticket-tab" style="padding:0.25rem 0.7rem;" onclick="changeStatus(\'' + st + '\')">' + escHtml(STATUS_LABELS[st]) + '</button>';
+    });
+    document.getElementById('dt-status-buttons').innerHTML = btns;
+
+    // 评论
+    var html = '';
+    (t.comments || []).forEach(function(c){
+        html += '<div class="ticket-comment">' +
+            '<div class="ticket-comment-meta">' + escHtml(c.author) + ' · ' + escHtml(c.created_at) + '</div>' +
+            '<div class="ticket-comment-content">' + escHtml(c.content) + '</div>' +
+            '</div>';
+    });
+    if (!html) html = '<p style="font-size:0.85rem;color:var(--text-muted);margin:0;">暂无处理记录</p>';
+    document.getElementById('dt-comments').innerHTML = html;
+    document.getElementById('dt-comment-input').value = '';
+}
+
+function refreshDetail() { openTicketModalOnly(currentTicketId); }
+function openTicketModalOnly(id) {
+    currentTicketId = id;
+    fetch('/api/tickets/' + id).then(function(r){return r.json();}).then(function(t){ if(!t.error) renderDetail(t); });
+}
+
+function changeStatus(st) {
+    var note = prompt('状态流转备注（可留空）：') ;
+    if (note === null) return;
+    fetch('/api/tickets/' + currentTicketId + '/status', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({status: st, result_note: note})
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});})
+    .then(function(res){
+        if (res.ok && res.data.ok) { refreshDetail(); }
+        else { alert(res.data.error || '操作失败'); }
+    });
+}
+
+function submitComment() {
+    var content = document.getElementById('dt-comment-input').value.trim();
+    if (!content) return;
+    fetch('/api/tickets/' + currentTicketId + '/comments', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({content: content})
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});})
+    .then(function(res){
+        if (res.ok && res.data.ok) { refreshDetail(); }
+        else { alert(res.data.error || '发送失败'); }
+    });
+}
+
+function submitAssign() {
+    var v = document.getElementById('dt-assign-select').value;
+    fetch('/api/tickets/' + currentTicketId + '/assign', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({assigned_to_id: v || null})
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});})
+    .then(function(res){
+        if (res.ok && res.data.ok) { refreshDetail(); }
+        else { alert(res.data.error || '指派失败'); }
+    });
+}
+
+function deleteTicket() {
+    showConfirm('确定删除该工单？删除后不可恢复。').then(function(ok){
+        if (!ok) return;
+        var f = document.createElement('form');
+        f.method = 'POST';
+        f.action = '/tickets/' + currentTicketId + '/delete';
+        document.body.appendChild(f);
+        f.submit();
+    });
+}
+</script>
+{% endblock %}

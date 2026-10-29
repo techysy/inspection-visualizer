@@ -1,8 +1,21 @@
-# 🔍 IT运维巡检数据可视化
+<div align="center">
 
-基于 OCR 截图识别的 IT运维巡检记录管理工具。粘贴或上传巡检表单/仪表盘截图，自动提取位置、监控数据等信息，匹配巡检对象，记录巡检结果并展示趋势图表。
+# 🔍 Inspection Visualizer
 
-支持 🌙 深色 / ☀️ 浅色 / 🖥️ 跟随系统主题切换，按位置和类型双维度筛选巡检对象。
+**IT运维巡检数据可视化 · 基于 OCR 截图识别的巡检记录管理工具：粘贴或框选巡检表单/仪表盘截图，自动提取指标并匹配巡检对象，记录结果并展示趋势图表**
+
+[![Version](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-3.6.0-2563eb)](ChangeLog.md)
+[![npm](https://img.shields.io/npm/v/@techysy/inspection-visualizer?label=npm&color=cb3837)](https://www.npmjs.com/package/@techysy/inspection-visualizer)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-339933?logo=python&logoColor=white)](https://www.python.org/)
+[![Flask](https://img.shields.io/badge/Flask-3.x-000000?logo=flask)](https://flask.palletsprojects.com/)
+[![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Chrome%E6%89%A9%E5%B1%95%20%7C%20Electron-6b7280)](#快速开始)
+[![License](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-f59e0b)](#-许可证)
+
+[功能特点](#-功能特点) · [快速开始](#-快速开始) · [使用方法](#-使用方法) · [安全模型](#-安全模型) · [数据模型](#-数据模型) · [更新日志](ChangeLog.md)
+
+</div>
+
+支持 🌙 深色 / ☀️ 浅色 / 🖥️ 跟随系统主题切换，按位置和类型双维度筛选巡检对象。提供 Web 端、Chrome 扩展、npm CLI（托盘管理）与 Electron 桌面托盘版四种使用形态。
 
 ## ✨ 功能特点
 
@@ -17,6 +30,7 @@
 - 🔗 **项目网址跳转**：为巡检对象配置项目网址，首页未巡检标签可直接点击跳转
 - 📈 **趋势图表**：Chart.js 折线图展示巡检结果历史趋势（正常/异常/需关注三状态）+ 指标趋势
 - 👥 **人员管理**：管理巡检人员/班组信息
+- 🎫 **工单系统**：异常跟踪闭环——巡检记录一键转工单，状态流转（待处理/处理中/挂起/已解决/已关闭）全程留痕，负责人指派与处理记录协作，管理员/负责人/创建人分级权限
 - 🎨 **主题切换**：深色 / 浅色 / 跟随系统，偏好本地保存
 - 🔎 **双维度筛选**：按位置 + 分类组合筛选巡检对象
 - 📤 **数据导出**：下拉菜单导出为 JSON / 自包含 HTML 文件 / Excel 巡检报告（含在线率、离线自动计算）
@@ -467,45 +481,56 @@ sudo systemctl start inspection-tracker
 
 ```
 inspection-visualizer/
-├── app.py                  # Flask 入口
-├── app_factory.py          # Flask 工厂
-├── app_routes.py           # 路由（首页/详情/点位管理/人员管理/截图OCR/指标API）
-├── config.py               # 配置（DB URI, Secret Key）
+├── app.py                  # Flask 入口（开发服务器 / waitress 生产服务器切换）
+├── app_factory.py          # Flask 工厂（init_db + 蓝图注册）
+├── app_routes.py           # 路由（鉴权/首页/详情/OCR/指标API/导出/备份）
+├── config.py               # 配置（.env 加载、数据目录注入、DB URI、上传上限）
+├── ocr.py                  # OCR 独立启动器（--debug 调试用）
 ├── requirements.txt        # Python 依赖
 ├── start.bat               # CMD 启动脚本
 ├── iv-start.ps1            # PowerShell 启动脚本（交互式菜单）
-├── iv-start.ps1            # PowerShell 启动脚本（交互式菜单）
-├── dashboard_types.json    # 仪表盘类型配置（关键词/标签映射/结果规则）
+├── dashboard_types.json    # 仪表盘类型配置（关键词/标签映射/结果规则/计算公式）
 ├── ocr_config.json         # OCR 引擎参数配置
 ├── global_vars.json        # 全局变量配置（跳过关键词等）
 │
-├── log/                    # 运行日志（按日轮转，保留 30 天）
-│   └── app.log
-│
 ├── models/
 │   ├── __init__.py
-│   └── inspection.py       # ORM 模型：InspectionObject, InspectionRecord, Inspector, ObjectMetric
+│   └── inspection.py       # ORM 模型 + init_db（含 SQLite 轻量迁移）
 │
-├── templates/
-│   ├── base.html           # 布局模板（导航栏、主题切换）
-│   ├── index.html          # 首页（双维度筛选：位置+类型）
-│   ├── object_detail.html  # 详情页（巡检结果趋势 + 指标趋势图表）
-│   ├── export.html         # 导出模板（自包含单文件 HTML）
-│   ├── objects.html        # 对象管理（卡片式布局 + 指标配置面板 + 分组显示）
-│   ├── inspectors.html     # 人员管理（卡片式布局）
-│   ├── upload.html         # 截图识别（粘贴/拖拽/上传+对象匹配+快速创建）
-│   ├── ocr_admin.html      # OCR管理（仪表盘类型/全局变量/识别参数/测试识别）
-│   └── bulk_import.html    # 批量导入（Markdown/CSV/JSON，两步识别预览）
-│
+├── templates/              # Jinja2 模板（首页/详情/对象/人员/上传/OCR管理/批量导入…）
 ├── static/css/style.css    # 全局样式（深色/浅色双主题）
 │
-└── chrome-extension/        # 🔌 Chrome 扩展（框选截图OCR识别）
-    ├── manifest.json
-    ├── popup.html/js         # 弹出窗口 UI
-    ├── content.js/css        # 页面框选覆盖层
-    ├── background.js         # 后台消息中转
-    └── icons/                # 扩展图标
+├── chrome-extension/       # 🔌 Chrome 扩展（框选截图 OCR 识别，Manifest V3）
+├── cli/                    # 📦 npm CLI 发行版（@techysy/inspection-visualizer，iv 命令）
+├── desktop/                # 🖥️ Electron 桌面托盘版（打包 NSIS 安装包 + 便携版）
+├── integrations/           # 🤖 设备集成脚本（DS-AT1000S 等，API 自动推送）
+├── docs/                   # 📖 专题文档（桌面版打包指南等）
+└── log/                    # 运行日志（按日轮转，保留 30 天）
 ```
+
+## 🔐 安全模型
+
+系统内置轻量鉴权体系，无需外部依赖：
+
+### 鉴权体系
+
+| 身份 | 登录方式 | 权限 |
+|---|---|---|
+| 管理员 | `.env` 配置 `APP_PASSWORD`，用户名留空登录 | 全部功能：对象/人员/指标管理、OCR 与仪表盘类型配置、删除与批量改写记录、全局变量 |
+| 巡检人员 | 「人员管理」创建账号（用户名+密码，werkzeug hash 存储，可授予 `is_admin`） | 日常巡检：上传识别、保存记录、查看数据；破坏性/全局配置接口被 `ADMIN_ROUTES` 白名单拦截 |
+
+### 初始密码机制
+
+未配置 `APP_PASSWORD` 时，首次启动随机生成 12 位密码：控制台打印 + 写入数据目录 `initial_password.txt`（桌面版无控制台，靠托盘气泡提醒）；登录页提示**仅对本机（127.0.0.1）访问显示**，局域网访问不泄露。在数据目录 `.env` 写入 `APP_PASSWORD=你的密码` 后即固定，提示自动消失。
+
+### 内置防护
+
+- **公式安全求值**：仪表盘计算公式经 `ast` 白名单求值器执行，仅支持四则与幂运算，杜绝代码注入
+- **路径遍历防护**：截图备份、备份图库等文件接口对文件名清洗 + `resolve()` 后边界校验
+- **上传上限**：请求体最大 64MB（`MAX_CONTENT_LENGTH`）
+- **会话安全**：`SECRET_KEY` 未配置时每次启动随机生成（多实例部署务必在 `.env` 固定）
+
+> 💡 生产部署建议见下方[安全建议](#-安全建议)：专用用户运行、防火墙限内网、Nginx/Caddy 反代 + HTTPS、定期备份 SQLite 库。
 
 ## 🗄️ 数据模型
 
@@ -564,6 +589,24 @@ SQLite 数据库 `inspection_data.db`，包含四张表：
 | `contact` | String(100) | 联系方式（电话/邮箱） |
 | `created_at` | DateTime | 创建时间 |
 
+### 🎫 tickets / ticket_comments（工单 / 处理记录）
+
+| 字段（tickets） | 类型 | 说明 |
+|---|---|---|
+| `id` | Integer | 主键 |
+| `title` | String(200) | 标题 |
+| `description` | Text | 问题描述 |
+| `status` | String(20) | open/in_progress/pending/resolved/closed |
+| `priority` | String(20) | low/medium/high/critical |
+| `object_id` | Integer(FK) | 关联巡检对象（可选） |
+| `record_id` | Integer(FK) | 关联巡检记录（可选，异常转工单） |
+| `created_by_id` | Integer(FK) | 创建人（inspectors） |
+| `assigned_to_id` | Integer(FK) | 负责人（inspectors） |
+| `result_note` | Text | 处理结果 |
+| `resolved_at` | DateTime | 解决/关闭时间 |
+
+`ticket_comments` 记录工单的处理过程（评论与状态流转留痕），随工单级联删除。
+
 ## 🛣️ 路由
 
 | 路由 | 方法 | 说明 |
@@ -617,6 +660,14 @@ SQLite 数据库 `inspection_data.db`，包含四张表：
 | `/api/export/excel` | GET/POST | 📤 导出巡检报告 Excel（含在线率、离线计算） |
 | `/export/json` | GET | 📤 导出全部数据 JSON |
 | `/export/html` | GET | 🌐 导出全部数据 HTML |
+| `/tickets` | GET | 🎫 工单列表页面（支持状态/优先级/只看我的筛选） |
+| `/api/tickets` | GET | 🎫 工单列表 JSON |
+| `/api/tickets` | POST | ➕ 创建工单（可关联对象/记录/指派负责人） |
+| `/api/tickets/<id>` | GET | 🎫 工单详情（含处理记录） |
+| `/api/tickets/<id>/status` | POST | 🔄 变更工单状态（管理员/负责人/创建人） |
+| `/api/tickets/<id>/assign` | POST | 👉 指派负责人（仅管理员） |
+| `/api/tickets/<id>/comments` | POST | 💬 添加处理记录 |
+| `/tickets/<id>/delete` | POST | 🗑️ 删除工单（仅管理员） |
 
 ## 🔍 OCR 识别流程
 

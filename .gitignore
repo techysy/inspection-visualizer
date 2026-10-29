@@ -31,3 +31,7 @@ server.pid
 *.pid
 /.qoder
 /.workbuddy
+
+# 运行时生成的敏感/临时文件
+initial_password.txt
+.v2c/

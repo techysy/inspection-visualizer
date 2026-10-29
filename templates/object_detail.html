@@ -346,8 +346,12 @@
         return n + suffix;
     }
 
+    var recordRowMap = {};  // 记录 id -> 行信息（供转工单使用）
+
     function loadInspectionHistory() {
-        var objectId = {{ object.id }};
+        window.objectId = {{ object.id }};
+        var objectId = window.objectId;
+        window.objectName = {{ object.name | tojson }};
         var showAll = !chartToggle.checked;
         fetch('/api/inspection_history/' + objectId)
             .then(function(r) { return r.json(); })
@@ -421,6 +425,13 @@
                             if (parts.length > 0) metricsText = parts.join('; ');
                         }
                         var detailText = metricsText || item.status_detail || '';
+                        recordRowMap[item.id] = {
+                            date: date,
+                            result: item.result,
+                            inspector: item.inspector,
+                            status_detail: item.status_detail,
+                            notes: item.notes
+                        };
                         html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0.75rem;border-bottom:1px solid var(--border);font-size:0.85rem;">' +
                             '<div style="display:flex;gap:1rem;align-items:center;flex-wrap:wrap;">' +
                             '<span style="color:var(--text-muted);white-space:nowrap;">' + date + '</span>' +
@@ -428,6 +439,7 @@
                             '<span style="color:var(--text-muted);white-space:nowrap;">' + escHtml(item.inspector) + '</span>' +
                             (detailText ? '<span style="color:var(--text-secondary);font-size:0.78rem;">' + escHtml(detailText) + '</span>' : '') +
                             '</div>' +
+                            '<button class="btn btn-sm btn-outline-warning" style="padding:0.15rem 0.5rem;font-size:0.78rem;margin-right:0.35rem;" onclick="createTicketFromRecord(' + item.id + ', this)">转工单</button>' +
                             '<button class="btn btn-sm btn-outline-danger" style="padding:0.15rem 0.5rem;font-size:0.78rem;" onclick="deleteRecord(' + item.id + ', this)">删除</button>' +
                             '</div>';
                     });
@@ -553,6 +565,40 @@
             body.style.display = 'none';
             icon.innerHTML = '&#9654;';
         }
+    }
+
+    function createTicketFromRecord(recordId, btn) {
+        var item = recordRowMap[recordId] || {};
+        var title = (item.date || '') + ' 巡检' + (item.result || '') + ' - ' + (window.objectName || ('对象 #' + objectId));
+        showConfirm('将此巡检记录转为工单？\n标题：' + title).then(function(ok) {
+            if (!ok) return;
+            btn.disabled = true;
+            btn.textContent = '...';
+            fetch('/api/tickets', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    title: title,
+                    description: '由巡检记录自动创建（记录 #' + recordId + '，结果：' + (item.result || '') + '，时间：' + (item.date || '') + (item.inspector ? '，巡检人：' + item.inspector : '') + (item.status_detail ? '\n状态详情：' + item.status_detail : '') + (item.notes ? '\n备注：' + item.notes : ''),
+                    priority: 'high',
+                    object_id: objectId,
+                    record_id: recordId
+                })
+            }).then(function(r) { return r.json().then(function(d) { return {ok: r.ok, data: d}; }); })
+            .then(function(res) {
+                if (res.ok && res.data.ok) {
+                    btn.textContent = '已创建';
+                    if (confirm('工单已创建 #' + res.data.id + '，是否立即打开工单页查看？')) {
+                        window.location.href = '/tickets';
+                    }
+                } else {
+                    btn.disabled = false;
+                    btn.textContent = '转工单';
+                    alert(res.data.error || '转工单失败');
+                }
+            })
+            .catch(function() { btn.disabled = false; btn.textContent = '转工单'; alert('转工单失败'); });
+        });
     }
 
     function deleteRecord(id, btn) {

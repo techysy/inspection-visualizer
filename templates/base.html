@@ -46,6 +46,9 @@
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'main.upload' %}active{% endif %}" href="/upload">截图识别</a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.tickets_page' %}active{% endif %}" href="/tickets">工单</a>
+                    </li>
                     {% if session.get('is_admin') %}
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'main.bulk_import' %}active{% endif %}" href="/import">导入导出</a>
@@ -151,17 +154,28 @@
     })();
     </script>
     <script>
-    function showConfirm(message) {
-        return new Promise(function(resolve) {
-            var mask = document.createElement('div');
-            mask.className = 'cfm-mask';
-            mask.innerHTML = '<div class="cfm-box">' +
-                '<p>' + message + '</p>' +
-                '<div class="cfm-btns">' +
-                '<button class="cfm-btn cfm-cancel">取消</button>' +
-                '<button class="cfm-btn cfm-ok">确定</button>' +
-                '</div></div>';
-            document.body.appendChild(mask);
+function showConfirm(message) {
+return new Promise(function(resolve) {
+var mask = document.createElement('div');
+mask.className = 'cfm-mask';
+var box = document.createElement('div');
+box.className = 'cfm-box';
+var p = document.createElement('p');
+p.textContent = message;
+var btns = document.createElement('div');
+btns.className = 'cfm-btns';
+var btnCancel = document.createElement('button');
+btnCancel.className = 'cfm-btn cfm-cancel';
+btnCancel.textContent = '取消';
+var btnOk = document.createElement('button');
+btnOk.className = 'cfm-btn cfm-ok';
+btnOk.textContent = '确定';
+btns.appendChild(btnCancel);
+btns.appendChild(btnOk);
+box.appendChild(p);
+box.appendChild(btns);
+mask.appendChild(box);
+document.body.appendChild(mask);
             mask.querySelector('.cfm-cancel').onclick = function() { mask.remove(); resolve(false); };
             mask.querySelector('.cfm-ok').onclick = function() { mask.remove(); resolve(true); };
             mask.onclick = function(e) { if (e.target === mask) { mask.remove(); resolve(false); } };

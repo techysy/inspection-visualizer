@@ -175,10 +175,18 @@ function killPid(pid) {
 }
 
 function openBrowser(url = BASE_URL) {
-    const { exec } = require('child_process');
-    const cmd = process.platform === 'darwin' ? `open "${url}"`
-        : process.platform === 'win32' ? `start "" "${url}"` : `xdg-open "${url}"`;
-    try { exec(cmd); } catch { }
+    // 各平台原生打开 URL；参数用数组传给 spawn，避免 shell 拼接注入
+    try {
+        const { spawn } = require('child_process');
+        if (process.platform === 'darwin') {
+            spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
+        } else if (process.platform === 'win32') {
+            // start 是 cmd 内建命令，须经 cmd /c 调用；spawn 数组参数不经 shell 解释
+            spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsVerbatimArguments: false }).unref();
+        } else {
+            spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+        }
+    } catch { }
 }
 
 /**

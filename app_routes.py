@@ -1,5 +1,6 @@
 import io
 import re
+import ast
 import base64
 import tempfile
 import logging
@@ -9,10 +10,11 @@ from pathlib import Path
 import json
 from flask import Blueprint, render_template, jsonify, request, redirect, url_for, flash, Response, send_file, session, current_app
 from werkzeug.security import generate_password_hash, check_password_hash
+from sqlalchemy import func
 from PIL import Image
 from openpyxl import Workbook
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
-from models.inspection import SessionLocal, InspectionObject, InspectionRecord, Inspector, ObjectMetric, DailyListRecord
+from models.inspection import SessionLocal, InspectionObject, InspectionRecord, Inspector, ObjectMetric, DailyListRecord, Ticket, TicketComment
 from config import data_file, data_subdir
 
 log_dir = data_subdir('log')
@@ -33,6 +35,73 @@ logging.basicConfig(
     ]
 )
 logger = logging.getLogger(__name__)
+
+# 安全表达式求值允许的运算符
+_SAFE_BINOPS = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.FloorDiv: lambda a, b: a // b,
+    ast.Mod: lambda a, b: a % b,
+    ast.Pow: lambda a, b: a ** b,
+}
+_SAFE_UNARYOPS = {
+    ast.UAdd: lambda a: +a,
+    ast.USub: lambda a: -a,
+}
+# 保护上限，防止幂运算撑爆内存（如 9**9**9）
+_MAX_POWER = 10000
+_MAX_ABS = 1e308
+
+
+def _safe_eval_expr(expr, variables=None):
+    """仅支持 + - * / // % ** 和括号的算术表达式求值（替代 eval，防代码注入）。
+
+    variables: 允许引用的变量名 -> 数值 映射；None 表示不允许任何变量。
+    """
+    variables = variables or {}
+
+    def _check_num(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f'非数值结果: {v!r}')
+        if abs(v) > _MAX_ABS:
+            raise ValueError('数值溢出')
+        return v
+
+    def _eval_node(node):
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return node.value
+            raise ValueError(f'不支持的常量: {node.value!r}')
+        if isinstance(node, ast.Name):
+            if node.id in variables:
+                return variables[node.id]
+            raise ValueError(f'未定义的变量: {node.id}')
+        if isinstance(node, ast.BinOp):
+            op = _SAFE_BINOPS.get(type(node.op))
+            if op is None:
+                raise ValueError(f'不支持的运算符: {type(node.op).__name__}')
+            left = _check_num(_eval_node(node.left))
+            right = _check_num(_eval_node(node.right))
+            if isinstance(node.op, ast.Pow):
+                if abs(right) > _MAX_POWER or (isinstance(left, int) and isinstance(right, int) and abs(left) > 1 and right * abs(left).bit_length() > 4096):
+                    raise ValueError('幂运算指数过大')
+            return _check_num(op(left, right))
+        if isinstance(node, ast.UnaryOp):
+            op = _SAFE_UNARYOPS.get(type(node.op))
+            if op is None:
+                raise ValueError(f'不支持的一元运算符: {type(node.op).__name__}')
+            return _check_num(op(_check_num(_eval_node(node.operand))))
+        raise ValueError(f'不支持的语法: {type(node).__name__}')
+
+    try:
+        tree = ast.parse(str(expr), mode='eval')
+    except SyntaxError as e:
+        raise ValueError(f'表达式语法错误: {e}') from e
+    return _check_num(_eval_node(tree))
 
 
 def get_image_creation_time(file_storage):
@@ -307,7 +376,15 @@ main = Blueprint('main', __name__)
 # ──────────────────────── 鉴权 ────────────────────────
 
 PUBLIC_ROUTES = {'login', 'api_login', 'api_auth_status', 'static', 'api_health'}
-ADMIN_ROUTES = {'inspectors', 'inspector_add', 'inspector_edit', 'inspector_delete', 'ocr_admin', 'bulk_import', 'objects', 'object_add', 'object_edit', 'object_delete', 'object_clone', 'backup_gallery_page', 'api_backup_gallery', 'serve_backup_image'}
+ADMIN_ROUTES = {'inspectors', 'inspector_add', 'inspector_edit', 'inspector_delete', 'ocr_admin', 'bulk_import', 'objects', 'object_add', 'object_edit', 'object_delete', 'object_clone', 'backup_gallery_page', 'api_backup_gallery', 'serve_backup_image',
+                # 破坏性/全局配置接口：仅管理员（删除与批量改写记录、OCR/全局变量/仪表盘类型管理）
+                'api_inspection_history_delete',
+                'api_records_backfill', 'api_records_backfill_increment', 'api_records_cleanup', 'api_records_compute', 'api_reevaluate',
+                'api_ocr_config_apply', 'api_ocr_config_save',
+                'api_global_vars_save',
+                'api_dashboard_types_add', 'api_dashboard_types_update', 'api_dashboard_types_delete',
+                'api_dashboard_types_sync', 'api_dashboard_type_sync_single',
+                'ticket_delete', 'api_ticket_assign'}
 
 def _check_request_auth():
     """检查请求是否已认证（session 或请求体中的 username+password）"""
@@ -380,7 +457,12 @@ def login():
     if session.get('logged_in'):
         return redirect(url_for('main.index'))
     # 未配置 APP_PASSWORD 时,把本次启动生成的默认密码显示在登录页(配置后自动消失)
-    default_pw = current_app.config.get('APP_PASSWORD') if current_app.config.get('APP_PASSWORD_IS_DEFAULT') else None
+    # 安全考虑:仅对本机(127.0.0.1/::1)访问显示,避免局域网内任何人打开登录页即获得管理员凭据
+    default_pw = None
+    if current_app.config.get('APP_PASSWORD_IS_DEFAULT'):
+        remote = (request.remote_addr or '').replace('::ffff:', '')
+        if remote in ('127.0.0.1', '::1'):
+            default_pw = current_app.config.get('APP_PASSWORD')
     return render_template('login.html', default_password=default_pw)
 
 
@@ -919,8 +1001,8 @@ def parse_dashboard_screenshot(all_text, lines, filename=None):
                 for cn_label, short_key in sorted_keys:
                     val = metrics.get(short_key, 0)
                     eval_expr = eval_expr.replace(short_key, str(val))
-                # 支持 + - * / 运算
-                result = eval(eval_expr)
+                # 支持 + - * / 运算（安全求值，替代 eval 防代码注入）
+                result = _safe_eval_expr(eval_expr)
                 
                 # 应用格式化（round + suffix）
                 if decimal_places is not None:
@@ -967,7 +1049,7 @@ def parse_dashboard_screenshot(all_text, lines, filename=None):
                         break
                     env[chr(97 + i)] = v
                 if all_found:
-                    result = eval(formula, {"__builtins__": {}}, env)
+                    result = _safe_eval_expr(formula, env)
                     if isinstance(result, float) and result == int(result):
                         result = int(result)
                     else:
@@ -2032,8 +2114,8 @@ def api_records_compute():
                             env[chr(97 + i)] = v
                         if all_found:
                             try:
-                                result = round(eval(formula, {"__builtins__": {}}, env), 4)
-                            except:
+                                result = round(_safe_eval_expr(formula, env), 4)
+                            except Exception:
                                 result = None
 
                 if result is not None:
@@ -2993,6 +3075,7 @@ def api_ocr():
     ignore_top = config.get('ignore_top', 0)
     ignore_bottom = config.get('ignore_bottom', 0)
 
+    tmp_path = None
     try:
         image_bytes = base64.b64decode(image_data)
         img = Image.open(io.BytesIO(image_bytes))
@@ -3005,12 +3088,14 @@ def api_ocr():
         with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
             img.save(tmp.name)
             tmp_path = tmp.name
-        import time as _time
-        t0 = _time.time()
-        result, _ = ocr_engine(tmp_path)
-        elapsed = _time.time() - t0
-        logger.info(f'  IMAGE: OCR耗时 {elapsed:.2f}s, 结果条数 {len(result) if result else 0}')
-        Path(tmp_path).unlink(missing_ok=True)
+        try:
+            import time as _time
+            t0 = _time.time()
+            result, _ = ocr_engine(tmp_path)
+            elapsed = _time.time() - t0
+            logger.info(f'  IMAGE: OCR耗时 {elapsed:.2f}s, 结果条数 {len(result) if result else 0}')
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
     except Exception as e:
         return jsonify({'error': f'图片处理失败: {str(e)}'}), 400
 
@@ -3621,6 +3706,7 @@ def api_ocr_test():
     ignore_top = config.get('ignore_top', 0)
     ignore_bottom = config.get('ignore_bottom', 0)
 
+    tmp_path = None
     try:
         image_bytes = base64.b64decode(image_data)
         img = Image.open(io.BytesIO(image_bytes))
@@ -3633,12 +3719,14 @@ def api_ocr_test():
         with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as tmp:
             img.save(tmp.name)
             tmp_path = tmp.name
-        import time as _time
-        t0 = _time.time()
-        result, _ = ocr_engine(tmp_path)
-        elapsed = _time.time() - t0
-        logger.info(f'  IMAGE: (test) OCR耗时 {elapsed:.2f}s, 结果条数 {len(result) if result else 0}')
-        Path(tmp_path).unlink(missing_ok=True)
+        try:
+            import time as _time
+            t0 = _time.time()
+            result, _ = ocr_engine(tmp_path)
+            elapsed = _time.time() - t0
+            logger.info(f'  IMAGE: (test) OCR耗时 {elapsed:.2f}s, 结果条数 {len(result) if result else 0}')
+        finally:
+            Path(tmp_path).unlink(missing_ok=True)
     except Exception as e:
         return jsonify({'error': f'图片处理失败: {str(e)}'}), 400
 
@@ -3711,19 +3799,35 @@ def api_backup_screenshot():
         return jsonify({'error': '没有图片数据'}), 400
 
     import base64
+    from werkzeug.utils import secure_filename
     image_data = data['image']
     date_folder = data.get('date_folder', datetime.now().strftime('%Y%m%d'))
     filename = data.get('filename', f'screenshot_{datetime.now().strftime("%H%M%S")}.png')
 
+    # 防路径遍历：日期目录仅允许数字，文件名清洗后校验仍在备份目录内
+    date_folder = str(date_folder).strip()
+    if not re.fullmatch(r'\d{8}', date_folder):
+        return jsonify({'error': '非法的日期目录'}), 400
+    filename = secure_filename(str(filename))
+    if not filename or '..' in filename:
+        return jsonify({'error': '非法的文件名'}), 400
+
     # 解析 base64 图片
     if ',' in image_data:
         image_data = image_data.split(',', 1)[1]
-    img_bytes = base64.b64decode(image_data)
+    try:
+        img_bytes = base64.b64decode(image_data, validate=False)
+    except Exception:
+        return jsonify({'error': '图片数据解码失败'}), 400
 
-    # 保存到 backup/日期/ 文件夹
-    backup_dir = BACKUP_BASE / date_folder
+    # 保存到 backup/日期/ 文件夹（resolve 后二次校验，防止符号链接等绕过）
+    backup_dir = (BACKUP_BASE / date_folder).resolve()
+    if not str(backup_dir).startswith(str(BACKUP_BASE.resolve())):
+        return jsonify({'error': '非法的保存路径'}), 400
+    file_path = (backup_dir / filename).resolve()
+    if not str(file_path).startswith(str(backup_dir)):
+        return jsonify({'error': '非法的保存路径'}), 400
     backup_dir.mkdir(parents=True, exist_ok=True)
-    file_path = backup_dir / filename
     file_path.write_bytes(img_bytes)
 
     logger.info(f'  BACKUP: 已保存截图 {file_path}')
@@ -3908,6 +4012,7 @@ def api_save():
 
             # 构建中文标签 -> 短key 的反向映射（用于匹配已有指标）
             label_to_key = {}
+            matched_dtype = None  # dashboard_type_id 为空时不加载，下方引用处需判空
             if dashboard_type_id:
                 dashboard_types = _load_dashboard_types()
                 matched_dtype = next((dt for dt in dashboard_types if dt.get('id') == dashboard_type_id), None)
@@ -4246,3 +4351,293 @@ def api_export_json():
         )
     finally:
         session.close()
+
+
+# ──────────────────────── 工单 ────────────────────────
+
+TICKET_STATUSES = ('open', 'in_progress', 'pending', 'resolved', 'closed')
+TICKET_PRIORITIES = ('low', 'medium', 'high', 'critical')
+TICKET_STATUS_LABELS = {
+    'open': '待处理', 'in_progress': '处理中', 'pending': '挂起',
+    'resolved': '已解决', 'closed': '已关闭',
+}
+TICKET_PRIORITY_LABELS = {
+    'low': '低', 'medium': '中', 'high': '高', 'critical': '紧急',
+}
+
+
+def _ticket_to_dict(t, with_comments=False):
+    d = {
+        'id': t.id,
+        'title': t.title,
+        'description': t.description or '',
+        'status': t.status,
+        'status_label': TICKET_STATUS_LABELS.get(t.status, t.status),
+        'priority': t.priority,
+        'priority_label': TICKET_PRIORITY_LABELS.get(t.priority, t.priority),
+        'object_id': t.object_id,
+        'object_name': t.inspection_object.name if t.inspection_object else None,
+        'record_id': t.record_id,
+        'created_by': t.creator.name if t.creator else '管理员',
+        'created_by_id': t.created_by_id,
+        'assigned_to': t.assignee.name if t.assignee else None,
+        'assigned_to_id': t.assigned_to_id,
+        'result_note': t.result_note,
+        'created_at': t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '',
+        'updated_at': t.updated_at.strftime('%Y-%m-%d %H:%M') if t.updated_at else '',
+        'resolved_at': t.resolved_at.strftime('%Y-%m-%d %H:%M') if t.resolved_at else None,
+        'comment_count': len(t.comments),
+    }
+    if with_comments:
+        d['comments'] = [
+            {
+                'id': c.id,
+                'author': c.author.name if c.author else '管理员',
+                'content': c.content,
+                'created_at': c.created_at.strftime('%Y-%m-%d %H:%M') if c.created_at else '',
+            }
+            for c in t.comments
+        ]
+    return d
+
+
+@main.route('/tickets')
+def tickets_page():
+    """工单列表页面"""
+    status_filter = request.args.get('status', '')
+    priority_filter = request.args.get('priority', '')
+    mine_only = request.args.get('mine') == '1'
+
+    db = SessionLocal()
+    try:
+        query = db.query(Ticket)
+        if status_filter in TICKET_STATUSES:
+            query = query.filter(Ticket.status == status_filter)
+        if priority_filter in TICKET_PRIORITIES:
+            query = query.filter(Ticket.priority == priority_filter)
+        if mine_only:
+            query = query.filter(
+                (Ticket.assigned_to_id == session.get('inspector_id')) |
+                (Ticket.created_by_id == session.get('inspector_id'))
+            )
+        tickets_list = query.order_by(Ticket.updated_at.desc()).all()
+        inspectors_list = db.query(Inspector).order_by(Inspector.name).all()
+        # 状态统计（不受筛选影响，用于 tab 徽标）
+        status_counts = dict(
+            db.query(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status).all()
+        )
+        return render_template(
+            'tickets.html',
+            tickets=tickets_list,
+            inspectors=inspectors_list,
+            status_counts=status_counts,
+            status_labels=TICKET_STATUS_LABELS,
+            priority_labels=TICKET_PRIORITY_LABELS,
+            status_filter=status_filter,
+            priority_filter=priority_filter,
+            mine_only=mine_only,
+            current_inspector_id=session.get('inspector_id'),
+            current_is_admin=session.get('is_admin', False),
+        )
+    finally:
+        db.close()
+
+
+@main.route('/api/tickets', methods=['GET'])
+def api_tickets_list():
+    """工单列表 JSON"""
+    status_filter = request.args.get('status', '')
+    db = SessionLocal()
+    try:
+        query = db.query(Ticket)
+        if status_filter in TICKET_STATUSES:
+            query = query.filter(Ticket.status == status_filter)
+        rows = query.order_by(Ticket.updated_at.desc()).limit(500).all()
+        return jsonify({'tickets': [_ticket_to_dict(t) for t in rows]})
+    finally:
+        db.close()
+
+
+@main.route('/api/tickets', methods=['POST'])
+def api_tickets_create():
+    """创建工单（所有登录用户）"""
+    data = request.get_json(silent=True) or {}
+    title = (data.get('title') or '').strip()
+    if not title:
+        return jsonify({'error': '请填写工单标题'}), 400
+    if len(title) > 200:
+        return jsonify({'error': '标题过长（最多200字）'}), 400
+
+    priority = data.get('priority', 'medium')
+    if priority not in TICKET_PRIORITIES:
+        priority = 'medium'
+
+    db = SessionLocal()
+    try:
+        object_id = data.get('object_id')
+        if object_id:
+            if not db.query(InspectionObject).get(int(object_id)):
+                return jsonify({'error': '关联的巡检对象不存在'}), 400
+
+        record_id = data.get('record_id')
+        record = None
+        if record_id:
+            record = db.query(InspectionRecord).get(int(record_id))
+            if not record:
+                return jsonify({'error': '关联的巡检记录不存在'}), 400
+            # 未显式传 object_id 时从记录推导
+            if not object_id:
+                object_id = record.object_id
+
+        assigned_to_id = data.get('assigned_to_id')
+        if assigned_to_id:
+            if not db.query(Inspector).get(int(assigned_to_id)):
+                return jsonify({'error': '负责人不存在'}), 400
+
+        ticket = Ticket(
+            title=title,
+            description=(data.get('description') or '').strip() or None,
+            status='open',
+            priority=priority,
+            object_id=object_id,
+            record_id=record_id,
+            created_by_id=session.get('inspector_id'),
+            assigned_to_id=assigned_to_id,
+        )
+        db.add(ticket)
+        db.commit()
+        logger.info(f'  TICKET: #{ticket.id} 创建 "{title}" (创建人 {session.get("inspector_name") or "管理员"})')
+        return jsonify({'ok': True, 'id': ticket.id})
+    except ValueError:
+        return jsonify({'error': '参数类型错误'}), 400
+    finally:
+        db.close()
+
+
+@main.route('/api/tickets/<int:ticket_id>', methods=['GET'])
+def api_ticket_detail(ticket_id):
+    """工单详情（含评论）"""
+    db = SessionLocal()
+    try:
+        t = db.query(Ticket).get(ticket_id)
+        if not t:
+            return jsonify({'error': '工单不存在'}), 404
+        return jsonify(_ticket_to_dict(t, with_comments=True))
+    finally:
+        db.close()
+
+
+def _can_manage_ticket(t):
+    """是否可变更工单状态：管理员、负责人或创建人"""
+    if session.get('is_admin'):
+        return True
+    uid = session.get('inspector_id')
+    return uid is not None and uid in (t.assigned_to_id, t.created_by_id)
+
+
+@main.route('/api/tickets/<int:ticket_id>/status', methods=['POST'])
+def api_ticket_status(ticket_id):
+    """变更工单状态（管理员/负责人/创建人）"""
+    data = request.get_json(silent=True) or {}
+    new_status = data.get('status', '')
+    if new_status not in TICKET_STATUSES:
+        return jsonify({'error': '非法的状态值'}), 400
+
+    db = SessionLocal()
+    try:
+        t = db.query(Ticket).get(ticket_id)
+        if not t:
+            return jsonify({'error': '工单不存在'}), 404
+        if not _can_manage_ticket(t):
+            return jsonify({'error': '无权限：仅管理员、负责人或创建人可变更状态'}), 403
+
+        t.status = new_status
+        if data.get('result_note'):
+            t.result_note = (data.get('result_note') or '').strip()
+        if new_status in ('resolved', 'closed'):
+            t.resolved_at = datetime.now()
+        else:
+            t.resolved_at = None
+
+        # 状态流转写入处理记录，便于追溯
+        actor = session.get('inspector_name') or '管理员'
+        note = (data.get('result_note') or '').strip()
+        content = f'状态变更为「{TICKET_STATUS_LABELS[new_status]}」（{actor}）'
+        if note:
+            content += f'：{note}'
+        db.add(TicketComment(ticket_id=t.id, author_id=session.get('inspector_id'), content=content))
+        db.commit()
+        logger.info(f'  TICKET: #{t.id} 状态 -> {new_status} ({actor})')
+        return jsonify({'ok': True})
+    finally:
+        db.close()
+
+
+@main.route('/api/tickets/<int:ticket_id>/assign', methods=['POST'])
+def api_ticket_assign(ticket_id):
+    """指派负责人（仅管理员）"""
+    data = request.get_json(silent=True) or {}
+    db = SessionLocal()
+    try:
+        t = db.query(Ticket).get(ticket_id)
+        if not t:
+            return jsonify({'error': '工单不存在'}), 404
+        assigned = data.get('assigned_to_id')
+        if assigned:
+            inspector = db.query(Inspector).get(int(assigned))
+            if not inspector:
+                return jsonify({'error': '负责人不存在'}), 400
+            t.assigned_to_id = inspector.id
+            actor = session.get('inspector_name') or '管理员'
+            db.add(TicketComment(
+                ticket_id=t.id, author_id=session.get('inspector_id'),
+                content=f'指派给 {inspector.name}（{actor}）'))
+        else:
+            t.assigned_to_id = None
+        db.commit()
+        return jsonify({'ok': True})
+    except ValueError:
+        return jsonify({'error': '参数类型错误'}), 400
+    finally:
+        db.close()
+
+
+@main.route('/api/tickets/<int:ticket_id>/comments', methods=['POST'])
+def api_ticket_comment(ticket_id):
+    """添加工单评论（所有登录用户）"""
+    data = request.get_json(silent=True) or {}
+    content = (data.get('content') or '').strip()
+    if not content:
+        return jsonify({'error': '评论内容不能为空'}), 400
+    if len(content) > 5000:
+        return jsonify({'error': '评论内容过长'}), 400
+
+    db = SessionLocal()
+    try:
+        t = db.query(Ticket).get(ticket_id)
+        if not t:
+            return jsonify({'error': '工单不存在'}), 404
+        comment = TicketComment(ticket_id=t.id, author_id=session.get('inspector_id'), content=content)
+        db.add(comment)
+        db.commit()
+        return jsonify({'ok': True, 'id': comment.id})
+    finally:
+        db.close()
+
+
+@main.route('/tickets/<int:ticket_id>/delete', methods=['POST'])
+def ticket_delete(ticket_id):
+    """删除工单（仅管理员，表单提交后重定向）"""
+    db = SessionLocal()
+    try:
+        t = db.query(Ticket).get(ticket_id)
+        if t:
+            db.delete(t)
+            db.commit()
+            logger.info(f'  TICKET: #{ticket_id} 删除 ({session.get("inspector_name") or "管理员"})')
+            flash('工单已删除', 'success')
+        else:
+            flash('工单不存在', 'danger')
+    finally:
+        db.close()
+    return redirect(url_for('main.tickets_page'))
