@@ -22,6 +22,12 @@
                 <div class="card-text" style="line-height: 2;">
                     {% if object.location %}位置: {{ object.location }}{% endif %}<br>
                     {% if object.device_type %}类型: {{ object.device_type }}{% endif %}<br>
+                    {% if object.project_url %}
+                    地址/IP: <span class="font-monospace text-muted">{{ object.project_url }}</span>
+                    <button class="btn btn-sm btn-outline-primary py-0 px-1 ms-2" id="btn-quick-probe" style="font-size:0.75rem;">探测端口</button>
+                    <span id="quick-probe-result" class="ms-2 font-monospace small"></span>
+                    <br>
+                    {% endif %}
                     {% if object.description %}{{ object.description }}{% endif %}
                 </div>
             </div>
@@ -621,6 +627,50 @@
                     btn.disabled = false;
                     btn.textContent = '删除';
                 });
+        });
+    }
+
+    // 快捷探测端口
+    var btnQuickProbe = document.getElementById('btn-quick-probe');
+    if (btnQuickProbe) {
+        btnQuickProbe.addEventListener('click', function() {
+            var resSpan = document.getElementById('quick-probe-result');
+            btnQuickProbe.disabled = true;
+            btnQuickProbe.textContent = '探测中...';
+            resSpan.textContent = '';
+            fetch('/api/probe', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ object_id: objectId })
+            }).then(function(r) { return r.json(); }).then(function(data) {
+                btnQuickProbe.disabled = false;
+                btnQuickProbe.textContent = '探测端口';
+                if (data.error) {
+                    resSpan.className = 'ms-2 small text-danger';
+                    resSpan.textContent = data.error;
+                    return;
+                }
+                var results = data.results || [];
+                var active = (data.summary && data.summary.active) || 0;
+                var total = (data.summary && data.summary.total) || results.length;
+                if (active === total && total > 0) {
+                    resSpan.className = 'ms-2 small text-success fw-bold';
+                    var lats = results.map(function(r){ return r.latency_ms; }).filter(function(v){ return v != null; });
+                    var latStr = lats.length ? ' (' + lats[0] + 'ms)' : '';
+                    resSpan.textContent = '● 活跃' + latStr;
+                } else if (active > 0) {
+                    resSpan.className = 'ms-2 small text-warning fw-bold';
+                    resSpan.textContent = '▲ 部分端口离线 (' + active + '/' + total + ')';
+                } else {
+                    resSpan.className = 'ms-2 small text-danger fw-bold';
+                    resSpan.textContent = '■ 离线/不可达';
+                }
+            }).catch(function(err) {
+                btnQuickProbe.disabled = false;
+                btnQuickProbe.textContent = '探测端口';
+                resSpan.className = 'ms-2 small text-danger';
+                resSpan.textContent = '请求失败';
+            });
         });
     }
 

@@ -470,6 +470,66 @@ body {
   background: #f8fafc;
 }
 
+.server-config-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.setting-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.server-input-wrap {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.server-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-family: monospace;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  outline: none;
+}
+
+.server-input:focus {
+  border-color: #6366f1;
+}
+
+.btn-save-server {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #6366f1;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-save-server:hover {
+  background: #4f46e5;
+}
+
+@media (prefers-color-scheme: dark) {
+  .server-input {
+    background: #3d3d50;
+    border-color: #4d4d60;
+    color: #e2e8f0;
+  }
+}
+
 .backup-row {
   display: flex;
   align-items: center;

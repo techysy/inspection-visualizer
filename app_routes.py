@@ -3065,6 +3065,128 @@ def api_csv_watch_scan():
     return jsonify({'ok': True, 'result': result})
 
 
+# ──────────────────────── 子系统端口探测 ────────────────────────
+
+@main.route('/subsystem-probe')
+def subsystem_probe_page():
+    """子系统接口/网络端口探测管理页面"""
+    import probe
+    session = SessionLocal()
+    try:
+        objects = session.query(InspectionObject).filter_by(status='active').order_by(InspectionObject.name).all()
+        return render_template('subsystem_probe.html', objects=objects, presets=probe.PRESETS)
+    finally:
+        session.close()
+
+
+@main.route('/api/probe', methods=['POST'])
+def api_probe():
+    """执行端口探测
+    入参：
+      - targets: ['192.168.1.64:8000', '192.168.1.65:554'] 或单个 target 字符串
+      - timeout: 超时时间（秒，默认 2.0）
+      - object_id: 可选，探测后自动将结果记入巡检记录
+    """
+    import probe
+    data = request.get_json() or {}
+    targets = data.get('targets')
+    target = data.get('target')
+    raw_timeout = data.get('timeout')
+    if raw_timeout in (None, ''):
+        raw_timeout = 2.0
+    try:
+        timeout = float(raw_timeout)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'timeout 必须是数字（单位：秒）'}), 400
+    if not 0.5 <= timeout <= 30:
+        return jsonify({'error': 'timeout 需在 0.5 ~ 30 秒之间'}), 400
+    object_id = data.get('object_id')
+    auto_record = bool(data.get('auto_record'))
+
+    target_list = []
+    if targets and isinstance(targets, list):
+        target_list.extend(targets)
+    elif target and isinstance(target, str):
+        target_list.append(target)
+
+    if not target_list and object_id:
+        session = SessionLocal()
+        try:
+            obj = session.query(InspectionObject).get(object_id)
+            if obj and obj.project_url:
+                target_list.append(obj.project_url)
+        finally:
+            session.close()
+
+    if not target_list:
+        return jsonify({'error': '请提供探测目标地址或指定配置了地址的巡检对象'}), 400
+
+    probe_result = probe.probe_targets(target_list, timeout=timeout)
+
+    # 自动保存为一条巡检记录（若指定了 object_id 与 auto_record）
+    record_id = None
+    if auto_record and object_id:
+        session = SessionLocal()
+        try:
+            obj = session.query(InspectionObject).get(object_id)
+            if obj:
+                sm = probe_result['summary']
+                status_parts = [
+                    f"总探测端口: {sm['total']}",
+                    f"活跃: {sm['active']}",
+                    f"离线: {sm['offline']}",
+                    f"活跃率: {sm['rate']:.2f}%"
+                ]
+                metrics = {
+                    '总数': sm['total'],
+                    '在线': sm['active'],
+                    '离线': sm['offline'],
+                    '在线率': f"{sm['rate']:.2f}%"
+                }
+                # 若有测得的时延，记录平均时延
+                lats = [r['latency_ms'] for r in probe_result['results'] if r.get('latency_ms') is not None]
+                if lats:
+                    avg_lat = round(sum(lats) / len(lats), 1)
+                    metrics['平均时延'] = f"{avg_lat}ms"
+                    status_parts.append(f"平均时延: {avg_lat}ms")
+
+                result_label = '正常' if sm['offline'] == 0 else ('异常' if sm['active'] == 0 else '需关注')
+                detail_note = '; '.join(f"{r['target']} ({r['status_label']})" for r in probe_result['results'])
+
+                rec = InspectionRecord(
+                    point_id=obj.id,
+                    object_id=obj.id,
+                    inspector_id=session.get('inspector_id'),
+                    result=result_label,
+                    status_detail='; '.join(status_parts),
+                    metrics=json.dumps(metrics, ensure_ascii=False),
+                    notes=f"端口探针自动测试: {detail_note}",
+                    timestamp=datetime.now()
+                )
+                session.add(rec)
+                session.commit()
+                record_id = rec.id
+        except Exception as e:
+            session.rollback()
+            logger.warning(f"探针生成巡检记录失败: {e}")
+        finally:
+            session.close()
+
+    return jsonify({
+        'ok': True,
+        'results': probe_result['results'],
+        'summary': probe_result['summary'],
+        'record_id': record_id
+    })
+
+
+@main.route('/api/probe/presets', methods=['GET'])
+def api_probe_presets():
+    """获取常见设备预设端口列表"""
+    import probe
+    return jsonify(probe.PRESETS)
+
+
 @main.route('/api/ocr', methods=['POST'])
 def api_ocr():
     """OCR 识别 API"""
@@ -4670,3 +4792,672 @@ def ticket_delete(ticket_id):
     finally:
         db.close()
     return redirect(url_for('main.tickets_page'))
+
+
+# ──────────────────────── 待办任务 ────────────────────────
+
+from models.inspection import TodoTask
+
+TODO_STATUSES = ('pending', 'done', 'skipped', 'expired')
+TODO_STATUS_LABELS = {
+    'pending': '待完成', 'done': '已完成', 'skipped': '已跳过', 'expired': '已过期',
+}
+TODO_REPEAT_RULES = ('none', 'daily', 'weekdays', 'weekly')
+TODO_REPEAT_LABELS = {
+    'none': '不重复', 'daily': '每天', 'weekdays': '工作日', 'weekly': '每周',
+}
+WEEKDAY_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+
+def _todo_to_dict(t):
+    repeat_days_list = []
+    if t.repeat_days:
+        try:
+            repeat_days_list = [int(x) for x in t.repeat_days.split(',') if x.strip().isdigit()]
+        except Exception:
+            repeat_days_list = []
+    return {
+        'id': t.id,
+        'title': t.title,
+        'notes': t.notes or '',
+        'task_type': t.task_type,
+        'task_type_label': '周期待办' if t.task_type == 'routine' else '临时待办',
+        'repeat_rule': t.repeat_rule,
+        'repeat_rule_label': TODO_REPEAT_LABELS.get(t.repeat_rule, t.repeat_rule),
+        'repeat_days': repeat_days_list,
+        'due_date': t.due_date.isoformat() if t.due_date else None,
+        'status': t.status,
+        'status_label': TODO_STATUS_LABELS.get(t.status, t.status),
+        'done_at': t.done_at.strftime('%Y-%m-%d %H:%M') if t.done_at else None,
+        'done_note': t.done_note or '',
+        'planned_from_date': t.planned_from_date.isoformat() if t.planned_from_date else None,
+        'created_by': t.creator.name if t.creator else '管理员',
+        'created_by_id': t.created_by_id,
+        'created_at': t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at else '',
+    }
+
+
+def _ensure_routine_instances(db, target_date):
+    """确保指定日期的周期固定待办实例已生成。
+    周期待办本体记在 due_date 为空的 routine 任务上（repeat_rule != none），
+    每天首次访问时按规则为本日生成对应实例（due_date=本日）。
+    """
+    today = target_date
+    templates = db.query(TodoTask).filter(
+        TodoTask.task_type == 'routine',
+        TodoTask.repeat_rule != 'none',
+        TodoTask.due_date.is_(None),
+    ).all()
+    weekday = today.weekday()   # 0=周一
+    created = 0
+    for tpl in templates:
+        rule = tpl.repeat_rule
+        days = []
+        if tpl.repeat_days:
+            try:
+                days = [int(x) for x in tpl.repeat_days.split(',') if x.strip().isdigit()]
+            except Exception:
+                days = []
+        should_create = False
+        if rule == 'daily':
+            should_create = True
+        elif rule == 'weekdays':
+            should_create = weekday < 5
+        elif rule == 'weekly':
+            should_create = weekday in days
+        if not should_create:
+            continue
+        # 防止重复生成（按来源模板精确去重）
+        exists = db.query(TodoTask).filter(
+            TodoTask.task_type == 'routine',
+            TodoTask.due_date == today,
+            TodoTask.template_id == tpl.id,
+        ).first()
+        if exists:
+            continue
+        db.add(TodoTask(
+            title=tpl.title,
+            notes=tpl.notes,
+            task_type='routine',
+            repeat_rule='none',
+            due_date=today,
+            status='pending',
+            planned_from_date=today,
+            template_id=tpl.id,
+            created_by_id=tpl.created_by_id,
+        ))
+        created += 1
+    if created:
+        db.commit()
+    return created
+
+
+@main.route('/todo')
+def todo_page():
+    """待办任务管理页面"""
+    from models.inspection import TodoTask
+    db = SessionLocal()
+    try:
+        today = date.today()
+        _ensure_routine_instances(db, today)
+
+        # 前一天遗留未完成 → 标记过期（昨天及更早到期都算过期）
+        db.query(TodoTask).filter(
+            TodoTask.status == 'pending',
+            TodoTask.due_date != None,
+            TodoTask.due_date < today,
+        ).update({TodoTask.status: 'expired'}, synchronize_session=False)
+        db.commit()
+
+        # 日期参数（默认今天）
+        date_str = request.args.get('date', '')
+        try:
+            view_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+        except (ValueError, TypeError):
+            view_date = today
+        view_date_str = view_date.isoformat()
+
+        tasks = db.query(TodoTask).filter(
+            TodoTask.due_date == view_date
+        ).order_by(TodoTask.status.asc(), TodoTask.id.desc()).all()
+
+        # 明天的待办（便于"为明天添加"展示）
+        tomorrow = view_date + timedelta(days=1)
+        tomorrow_tasks = db.query(TodoTask).filter(
+            TodoTask.due_date == tomorrow
+        ).order_by(TodoTask.id.desc()).all()
+
+        # 当日完成统计（与 tasks 同一查询结果，不重复查库）
+        done_count = sum(1 for t in tasks if t.status == 'done')
+        total_count = len(tasks)
+
+        # 周期模板
+        routine_templates = db.query(TodoTask).filter(
+            TodoTask.task_type == 'routine',
+            TodoTask.due_date.is_(None),
+        ).order_by(TodoTask.id.desc()).all()
+
+        return render_template(
+            'todo.html',
+            tasks=[_todo_to_dict(t) for t in tasks],
+            tomorrow_tasks=[_todo_to_dict(t) for t in tomorrow_tasks],
+            routine_templates=[_todo_to_dict(t) for t in routine_templates],
+            view_date=view_date_str,
+            today=today.isoformat(),
+            view_date_label=f'{view_date.month}月{view_date.day}日',
+            weekday_label=WEEKDAY_NAMES[view_date.weekday()],
+            done_count=done_count,
+            total_count=total_count,
+            status_labels=TODO_STATUS_LABELS,
+            repeat_labels=TODO_REPEAT_LABELS,
+            weekday_names=WEEKDAY_NAMES,
+        )
+    finally:
+        db.close()
+
+
+@main.route('/api/todo', methods=['GET'])
+def api_todo_list():
+    """待办列表 JSON"""
+    from models.inspection import TodoTask
+    date_str = request.args.get('date', '')
+    db = SessionLocal()
+    try:
+        if date_str:
+            try:
+                target = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                return jsonify({'error': '日期格式错误'}), 400
+            tasks = db.query(TodoTask).filter(TodoTask.due_date == target).all()
+        else:
+            tasks = db.query(TodoTask).order_by(TodoTask.id.desc()).limit(200).all()
+        return jsonify({'tasks': [_todo_to_dict(t) for t in tasks]})
+    finally:
+        db.close()
+
+
+@main.route('/api/todo', methods=['POST'])
+def api_todo_create():
+    """创建待办。支持：
+    - 临时待办（adhoc）：指定 due_date
+    - 周期待办（routine）：指定 repeat_rule（daily/weekdays/weekly + repeat_days）
+    """
+    from models.inspection import TodoTask
+    data = request.get_json(silent=True) or {}
+    title = (data.get('title') or '').strip()
+    if not title:
+        return jsonify({'error': '请填写待办内容'}), 400
+    if len(title) > 200:
+        return jsonify({'error': '待办内容过长（最多200字）'}), 400
+
+    task_type = data.get('task_type', 'adhoc')
+    if task_type not in ('adhoc', 'routine'):
+        task_type = 'adhoc'
+
+    notes = (data.get('notes') or '').strip() or None
+    repeat_rule = data.get('repeat_rule', 'none')
+    if repeat_rule not in TODO_REPEAT_RULES:
+        repeat_rule = 'none'
+
+    due_date = None
+    due_date_str = (data.get('due_date') or '').strip()
+    if due_date_str:
+        try:
+            due_date = datetime.strptime(due_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            return jsonify({'error': '执行日期格式错误，应为 YYYY-MM-DD'}), 400
+
+    # 周期任务：repeat_days 仅 weekly 时有效（0-6）
+    repeat_days_str = None
+    if task_type == 'routine' and repeat_rule == 'weekly':
+        days = data.get('repeat_days') or []
+        valid = sorted({int(d) for d in days if isinstance(d, (int, str)) and str(d).strip().isdigit() and 0 <= int(d) <= 6})
+        if not valid:
+            return jsonify({'error': '每周重复至少选择一个星期'}), 400
+        repeat_days_str = ','.join(str(d) for d in valid)
+
+    # 周期模板（本体）不设 due_date；daily/weekdays 模板也要生成当天实例
+    db = SessionLocal()
+    try:
+        tpl = TodoTask(
+            title=title,
+            notes=notes,
+            task_type=task_type,
+            repeat_rule=repeat_rule if task_type == 'routine' else 'none',
+            repeat_days=repeat_days_str,
+            due_date=due_date if task_type == 'adhoc' else None,
+            status='pending',
+            planned_from_date=date.today(),
+            created_by_id=session.get('inspector_id'),
+        )
+        db.add(tpl)
+        db.flush()
+
+        # 周期待办：立即为本日/指定日生成第一个实例
+        if task_type == 'routine':
+            instance_date = due_date or date.today()
+            inst = TodoTask(
+                title=title, notes=notes, task_type='routine', repeat_rule='none',
+                due_date=instance_date, status='pending',
+                planned_from_date=date.today(),
+                created_by_id=session.get('inspector_id'),
+            )
+            db.add(inst)
+            tpl_id = tpl.id
+        else:
+            # 临时待办未指定日期时默认今天
+            if due_date is None:
+                tpl.due_date = date.today()
+            tpl_id = tpl.id
+
+        db.commit()
+        logger.info(f'  TODO: #{tpl_id} 创建 "{title}" ({task_type}, {session.get("inspector_name") or "管理员"})')
+        return jsonify({'ok': True, 'id': tpl_id})
+    finally:
+        db.close()
+
+
+@main.route('/api/todo/<int:task_id>/status', methods=['POST'])
+def api_todo_status(task_id):
+    """变更待办状态：done / pending / skipped"""
+    from models.inspection import TodoTask
+    data = request.get_json(silent=True) or {}
+    new_status = data.get('status', '')
+    if new_status not in ('pending', 'done', 'skipped'):
+        return jsonify({'error': '非法的状态值'}), 400
+
+    db = SessionLocal()
+    try:
+        t = db.query(TodoTask).get(task_id)
+        if not t:
+            return jsonify({'error': '待办不存在'}), 404
+        t.status = new_status
+        if new_status == 'done':
+            t.done_at = datetime.now()
+            t.done_note = (data.get('done_note') or '').strip() or None
+        else:
+            t.done_at = None
+            if new_status != 'skipped':
+                t.done_note = None
+        db.commit()
+        return jsonify({'ok': True})
+    finally:
+        db.close()
+
+
+@main.route('/api/todo/<int:task_id>', methods=['PUT'])
+def api_todo_update(task_id):
+    """编辑待办（内容/日期/说明）"""
+    from models.inspection import TodoTask
+    data = request.get_json(silent=True) or {}
+    db = SessionLocal()
+    try:
+        t = db.query(TodoTask).get(task_id)
+        if not t:
+            return jsonify({'error': '待办不存在'}), 404
+        if 'title' in data:
+            title = (data.get('title') or '').strip()
+            if not title:
+                return jsonify({'error': '待办内容不能为空'}), 400
+            t.title = title
+        if 'notes' in data:
+            t.notes = (data.get('notes') or '').strip() or None
+        if 'due_date' in data and data.get('due_date'):
+            if t.task_type == 'routine' and t.due_date is None:
+                return jsonify({'error': '周期固定待办没有固定执行日期，不能设置执行日期'}), 400
+            try:
+                t.due_date = datetime.strptime(data['due_date'], '%Y-%m-%d').date()
+            except ValueError:
+                return jsonify({'error': '日期格式错误'}), 400
+        db.commit()
+        return jsonify({'ok': True})
+    finally:
+        db.close()
+
+
+@main.route('/api/todo/<int:task_id>', methods=['DELETE'])
+def api_todo_delete(task_id):
+    """删除待办（本体删除会连带不再生成实例）"""
+    from models.inspection import TodoTask
+    db = SessionLocal()
+    try:
+        t = db.query(TodoTask).get(task_id)
+        if not t:
+            return jsonify({'error': '待办不存在'}), 404
+        # 删除周期模板时，同时删除由它生成的未完成实例（按来源模板精确关联）
+        if t.task_type == 'routine' and t.due_date is None:
+            db.query(TodoTask).filter(
+                TodoTask.template_id == t.id,
+                TodoTask.status == 'pending',
+            ).delete(synchronize_session=False)
+        db.delete(t)
+        db.commit()
+        return jsonify({'ok': True})
+    finally:
+        db.close()
+
+
+@main.route('/api/todo/tomorrow', methods=['POST'])
+def api_todo_tomorrow():
+    """前一天快捷添加次日临时待办"""
+    from models.inspection import TodoTask
+    data = request.get_json(silent=True) or {}
+    title = (data.get('title') or '').strip()
+    if not title:
+        return jsonify({'error': '请填写待办内容'}), 400
+    target = date.today() + timedelta(days=1)
+    db = SessionLocal()
+    try:
+        t = TodoTask(
+            title=title,
+            notes=(data.get('notes') or '').strip() or None,
+            task_type='adhoc',
+            repeat_rule='none',
+            due_date=target,
+            status='pending',
+            planned_from_date=date.today(),
+            created_by_id=session.get('inspector_id'),
+        )
+        db.add(t)
+        db.commit()
+        logger.info(f'  TODO: #{t.id} 添加明日待办 "{title}" ({session.get("inspector_name") or "管理员"})')
+        return jsonify({'ok': True, 'id': t.id, 'due_date': target.isoformat()})
+    finally:
+        db.close()
+
+
+# ──────────────────────── 日报 / 周报 ────────────────────────
+
+def _collect_report_stats(db, start_date, end_date):
+    """收集某时间段的巡检/工单/待办统计，作为报告数据快照"""
+    from models.inspection import TodoTask
+    start_dt = datetime(start_date.year, start_date.month, start_date.day)
+    end_dt = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59)
+
+    records = db.query(InspectionRecord).filter(
+        InspectionRecord.timestamp >= start_dt,
+        InspectionRecord.timestamp <= end_dt,
+    ).all()
+    total_records = len(records)
+    normal_count = sum(1 for r in records if r.result == '正常')
+    warn_count = sum(1 for r in records if r.result == '需关注')
+    error_count = sum(1 for r in records if r.result in ('异常', '不合格'))
+
+    # 涉及对象数
+    object_ids = {r.object_id for r in records}
+
+    # 工单
+    tickets_new = db.query(Ticket).filter(
+        Ticket.created_at >= start_dt, Ticket.created_at <= end_dt).count()
+    tickets_resolved = db.query(Ticket).filter(
+        Ticket.resolved_at.isnot(None),
+        Ticket.resolved_at >= start_dt, Ticket.resolved_at <= end_dt).count()
+    tickets_open = db.query(Ticket).filter(
+        Ticket.status.in_(['open', 'in_progress', 'pending'])).count()
+
+    # 待办
+    todos_total = db.query(TodoTask).filter(
+        TodoTask.due_date >= start_date, TodoTask.due_date <= end_date).count()
+    todos_done = db.query(TodoTask).filter(
+        TodoTask.due_date >= start_date, TodoTask.due_date <= end_date,
+        TodoTask.status == 'done').count()
+    todos_expired = db.query(TodoTask).filter(
+        TodoTask.due_date >= start_date, TodoTask.due_date <= end_date,
+        TodoTask.status == 'expired').count()
+
+    return {
+        'start_date': start_date.isoformat(),
+        'end_date': end_date.isoformat(),
+        'records': {
+            'total': total_records,
+            'normal': normal_count,
+            'warning': warn_count,
+            'error': error_count,
+            'objects_involved': len(object_ids),
+        },
+        'tickets': {
+            'new': tickets_new,
+            'resolved': tickets_resolved,
+            'open_now': tickets_open,
+        },
+        'todos': {
+            'total': todos_total,
+            'done': todos_done,
+            'expired': todos_expired,
+            'completion_rate': round(todos_done / todos_total * 100, 1) if todos_total else 0.0,
+        },
+    }
+
+
+def _report_title(report_type, start_date, end_date):
+    """报告标题（日报含完整日期；周报含起止；月报含年月）"""
+    if report_type == 'daily':
+        return f'{start_date.year}-{start_date.month:02d}-{start_date.day:02d} 日报'
+    if report_type == 'weekly':
+        return (f'{start_date.month}月{start_date.day}日 ~ '
+                f'{end_date.month}月{end_date.day}日 周报')
+    return f'{start_date.year}年{start_date.month}月 月报'
+
+
+def _build_report_content(report_type, stats, db, start_date, end_date):
+    """根据统计数据生成报告正文（纯文本，可直接粘贴到 IM/邮件）"""
+    type_names = {'daily': '运维日报', 'weekly': '运维周报', 'monthly': '运维月报'}
+    period = f'{start_date.year}年{start_date.month}月{start_date.day}日'
+    if report_type in ('weekly', 'monthly'):
+        period += f' ~ {end_date.year}年{end_date.month}月{end_date.day}日'
+
+    lines = []
+    lines.append(f'【{type_names.get(report_type, report_type)}】{period}')
+    lines.append('')
+
+    # 待办完成情况
+    todos = stats['todos']
+    lines.append(f'■ 待办完成：{todos["done"]}/{todos["total"]}（完成率 {todos["completion_rate"]}%）'
+                 + (f'，过期 {todos["expired"]} 项' if todos['expired'] else ''))
+    lines.append('')
+
+    # 巡检概况
+    rec = stats['records']
+    lines.append(f'■ 巡检概况：共巡检 {rec["total"]} 次'
+                 f'（正常 {rec["normal"]} / 需关注 {rec["warning"]} / 异常 {rec["error"]}）'
+                 f'，涉及 {rec["objects_involved"]} 个对象')
+    if rec['error']:
+        # 列出异常对象
+        start_dt = datetime(start_date.year, start_date.month, start_date.day)
+        end_dt = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59)
+        abnormal_ids = [r.object_id for r in db.query(InspectionRecord.object_id).filter(
+            InspectionRecord.timestamp >= start_dt,
+            InspectionRecord.timestamp <= end_dt,
+            InspectionRecord.result.in_(('异常', '不合格')),
+        ).all()]
+        objects = {
+            o.id: o.name
+            for o in db.query(InspectionObject).filter(InspectionObject.id.in_(set(abnormal_ids))).all()
+        } if abnormal_ids else {}
+        abnormal_names = []
+        seen = set()
+        for oid in abnormal_ids:
+            name = objects.get(oid)
+            if name and name not in seen:
+                seen.add(name)
+                abnormal_names.append(name)
+        if abnormal_names:
+            lines.append(f'  异常对象：{"、".join(abnormal_names[:10])}'
+                         + ('等' if len(abnormal_names) > 10 else ''))
+    lines.append('')
+
+    # 工单情况
+    tk = stats['tickets']
+    lines.append(f'■ 工单处理：新增 {tk["new"]} / 解决 {tk["resolved"]}，当前未关闭 {tk["open_now"]} 个')
+    lines.append('')
+    return '\n'.join(lines)
+
+
+@main.route('/reports')
+def reports_page():
+    """日报 / 周报 / 月报页面"""
+    from models.inspection import DailyReport
+    db = SessionLocal()
+    try:
+        reports = db.query(DailyReport).order_by(
+            DailyReport.report_date.desc(), DailyReport.id.desc()).limit(60).all()
+        today = date.today()
+        # 本周（周一为起点）
+        monday = today - timedelta(days=today.weekday())
+        sunday = monday + timedelta(days=6)
+        week_stats = _collect_report_stats(db, monday, min(sunday, today))
+        today_stats = _collect_report_stats(db, today, today)
+        # 本月（1号为起点）
+        month_start = today.replace(day=1)
+        month_stats = _collect_report_stats(db, month_start, today)
+
+        return render_template(
+            'reports.html',
+            reports=[{
+                'id': r.id,
+                'report_type': r.report_type,
+                'report_date': r.report_date.isoformat(),
+                'end_date': r.end_date.isoformat() if r.end_date else None,
+                'title': r.title,
+                'content': r.content,
+                'created_by': r.creator.name if r.creator else '管理员',
+                'created_at': r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '',
+            } for r in reports],
+            today_stats=today_stats,
+            week_stats=week_stats,
+            month_stats=month_stats,
+            today=today.isoformat(),
+            monday=monday.isoformat(),
+            month_start=month_start.isoformat(),
+            current_is_admin=session.get('is_admin', False),
+        )
+    finally:
+        db.close()
+
+
+@main.route('/api/reports/generate', methods=['POST'])
+def api_report_generate():
+    """生成日报 / 周报 / 月报（自动汇总 + 可手动补充正文）"""
+    from models.inspection import DailyReport
+    data = request.get_json(silent=True) or {}
+    report_type = data.get('report_type', 'daily')
+    if report_type not in ('daily', 'weekly', 'monthly'):
+        report_type = 'daily'
+
+    db = SessionLocal()
+    try:
+        today = date.today()
+        if report_type == 'daily':
+            # 日报默认今天，也可指定日期
+            date_str = (data.get('date') or '').strip()
+            if date_str:
+                try:
+                    target = datetime.strptime(date_str, '%Y-%m-%d').date()
+                except ValueError:
+                    return jsonify({'error': '日期格式错误'}), 400
+            else:
+                target = today
+            start_date = end_date = target
+        elif report_type == 'weekly':
+            # 周报：本周至今 或 上周一 ~ 上周日
+            mode = data.get('mode', 'last_week')
+            if mode == 'this_week':
+                start_date = today - timedelta(days=today.weekday())
+                end_date = today
+            else:
+                this_monday = today - timedelta(days=today.weekday())
+                start_date = this_monday - timedelta(days=7)
+                end_date = start_date + timedelta(days=6)
+        else:
+            # 月报：本月至今 或 上月整月
+            mode = data.get('mode', 'last_month')
+            if mode == 'this_month':
+                start_date = today.replace(day=1)
+                end_date = today
+            else:
+                first_this_month = today.replace(day=1)
+                end_date = first_this_month - timedelta(days=1)
+                start_date = end_date.replace(day=1)
+
+        # 检查是否已存在同类型同日期的报告
+        existing = db.query(DailyReport).filter(
+            DailyReport.report_type == report_type,
+            DailyReport.report_date == start_date,
+        ).first()
+
+        stats = _collect_report_stats(db, start_date, end_date)
+        auto_content = _build_report_content(report_type, stats, db, start_date, end_date)
+        manual_extra = (data.get('extra_content') or '').strip()
+
+        if existing:
+            existing.stats_snapshot = json.dumps(stats, ensure_ascii=False)
+            existing.content = auto_content + (('\n' + manual_extra) if manual_extra else '')
+            existing.end_date = end_date if report_type != 'daily' else None
+            existing.title = _report_title(report_type, start_date, end_date)
+            existing.updated_at = datetime.now()
+            report = existing
+        else:
+            report = DailyReport(
+                report_type=report_type,
+                report_date=start_date,
+                end_date=end_date if report_type != 'daily' else None,
+                title=_report_title(report_type, start_date, end_date),
+                content=auto_content + (('\n' + manual_extra) if manual_extra else ''),
+                stats_snapshot=json.dumps(stats, ensure_ascii=False),
+                created_by_id=session.get('inspector_id'),
+            )
+            db.add(report)
+        db.commit()
+        logger.info(f'  REPORT: {report_type} {start_date} 生成/更新 ({session.get("inspector_name") or "管理员"})')
+        return jsonify({
+            'ok': True,
+            'id': report.id,
+            'title': report.title,
+            'content': report.content,
+            'stats': stats,
+        })
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    finally:
+        db.close()
+
+
+@main.route('/api/reports/<int:report_id>', methods=['GET'])
+def api_report_detail(report_id):
+    """报告详情"""
+    from models.inspection import DailyReport
+    db = SessionLocal()
+    try:
+        r = db.query(DailyReport).get(report_id)
+        if not r:
+            return jsonify({'error': '报告不存在'}), 404
+        return jsonify({
+            'id': r.id,
+            'report_type': r.report_type,
+            'report_date': r.report_date.isoformat(),
+            'end_date': r.end_date.isoformat() if r.end_date else None,
+            'title': r.title,
+            'content': r.content,
+            'stats': json.loads(r.stats_snapshot) if r.stats_snapshot else None,
+            'created_by': r.creator.name if r.creator else '管理员',
+        })
+    finally:
+        db.close()
+
+
+@main.route('/api/reports/<int:report_id>', methods=['DELETE'])
+def api_report_delete(report_id):
+    """删除报告（仅管理员）"""
+    from models.inspection import DailyReport
+    if not session.get('is_admin'):
+        return jsonify({'error': '仅管理员可删除报告'}), 403
+    db = SessionLocal()
+    try:
+        r = db.query(DailyReport).get(report_id)
+        if not r:
+            return jsonify({'error': '报告不存在'}), 404
+        db.delete(r)
+        db.commit()
+        return jsonify({'ok': True})
+    finally:
+        db.close()

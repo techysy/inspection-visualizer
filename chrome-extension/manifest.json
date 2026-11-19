@@ -10,7 +10,8 @@
     "storage"
   ],
   "host_permissions": [
-    "http://localhost:5001/*"
+    "http://*/*",
+    "https://*/*"
   ],
   "action": {
     "default_popup": "popup.html",

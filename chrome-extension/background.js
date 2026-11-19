@@ -1,4 +1,9 @@
-const API_BASE = 'http://localhost:5001';
+const DEFAULT_API_BASE = 'http://localhost:5001';
+
+async function getApiBase() {
+  const data = await chrome.storage.local.get('__serverUrl');
+  return (data.__serverUrl || DEFAULT_API_BASE).replace(/\/+$/, '');
+}
 
 // 监听快捷键
 chrome.commands.onCommand.addListener(async (command) => {
@@ -56,6 +61,8 @@ async function processRegion(rect) {
     // 读取登录信息
     const { __authUsername, __authPassword } = await chrome.storage.local.get(['__authUsername', '__authPassword']);
 
+    const apiBase = await getApiBase();
+
     // 截图后立即备份（开关控制）
     const { __backupScreenshot } = await chrome.storage.local.get('__backupScreenshot');
     if (__backupScreenshot !== false) {
@@ -66,7 +73,7 @@ async function processRegion(rect) {
       const timeStr = String(now.getHours()).padStart(2, '0') +
         String(now.getMinutes()).padStart(2, '0') +
         String(now.getSeconds()).padStart(2, '0');
-      fetch(API_BASE + '/api/backup-screenshot', {
+      fetch(apiBase + '/api/backup-screenshot', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -84,7 +91,7 @@ async function processRegion(rect) {
     chrome.action.setBadgeBackgroundColor({ color: '#6366f1', tabId: tab.id });
 
     // 调用 OCR API
-    const resp = await fetch(API_BASE + '/api/ocr', {
+    const resp = await fetch(apiBase + '/api/ocr', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

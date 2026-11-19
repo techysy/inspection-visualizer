@@ -1,4 +1,14 @@
-const API_BASE = 'http://localhost:5001';
+const DEFAULT_API_BASE = 'http://localhost:5001';
+let API_BASE = DEFAULT_API_BASE;
+
+async function initServerUrl() {
+  const data = await chrome.storage.local.get('__serverUrl');
+  if (data.__serverUrl) {
+    API_BASE = data.__serverUrl.replace(/\/+$/, '');
+  }
+  const input = document.getElementById('serverUrl');
+  if (input) input.value = API_BASE;
+}
 
 const btnCapture = document.getElementById('btnCapture');
 const btnSave = document.getElementById('btnSave');
@@ -31,12 +41,14 @@ backupToggle.addEventListener('change', () => {
   chrome.storage.local.set({ __backupScreenshot: backupToggle.checked });
 });
 
-fetch(API_BASE + '/api/backup-today-path').then(r => r.json()).then(d => {
-  if (d.path) {
-    backupPath.textContent = d.path.split(/[/\\]/).pop();
-    btnOpenBackup.dataset.fullPath = d.path;
-  }
-}).catch(() => {});
+function updateBackupTodayPath() {
+  fetch(API_BASE + '/api/backup-today-path').then(r => r.json()).then(d => {
+    if (d.path) {
+      backupPath.textContent = d.path.split(/[/\\]/).pop();
+      btnOpenBackup.dataset.fullPath = d.path;
+    }
+  }).catch(() => {});
+}
 
 btnOpenBackup.addEventListener('click', () => {
   chrome.tabs.create({ url: API_BASE + '/backup-gallery' });
@@ -141,12 +153,33 @@ btnLogin.addEventListener('click', doLogin);
 
 // 打开时检查登录状态和待展示的结果
 (async function init() {
+  await initServerUrl();
+  updateBackupTodayPath();
   const loggedIn = await checkAuth();
   if (!loggedIn) {
     setStatus('需要登录才能使用', 'warning');
   }
   // 后续加载由存储监听处理
 })();
+
+// 保存服务器配置
+const btnSaveServer = document.getElementById('btnSaveServer');
+if (btnSaveServer) {
+  btnSaveServer.addEventListener('click', async () => {
+    const input = document.getElementById('serverUrl');
+    let url = (input.value || '').trim();
+    if (!url) url = DEFAULT_API_BASE;
+    if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+    url = url.replace(/\/+$/, '');
+    input.value = url;
+    API_BASE = url;
+    await chrome.storage.local.set({ __serverUrl: url });
+    btnSaveServer.textContent = '已保存';
+    setTimeout(() => { btnSaveServer.textContent = '保存'; }, 1500);
+    updateBackupTodayPath();
+    checkAuth();
+  });
+}
 
 chrome.storage.local.get(['__ocrResults', '__ocrError', '__ocrRawLines', '__ocrPreview'], (data) => {
   if (data.__ocrError) {

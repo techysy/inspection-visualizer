@@ -62,6 +62,13 @@
     </div>
 
     <div id="settingsArea" class="settings-bar">
+      <div class="server-config-row mb-2">
+        <label for="serverUrl" class="setting-label">服务器地址</label>
+        <div class="server-input-wrap">
+          <input type="text" id="serverUrl" class="server-input" placeholder="http://192.168.x.x:5001">
+          <button id="btnSaveServer" class="btn-save-server" title="保存服务器地址">保存</button>
+        </div>
+      </div>
       <div class="backup-row">
         <label class="toggle-label">
           <input type="checkbox" id="backupToggle" class="toggle-cb" checked>

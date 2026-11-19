@@ -1,0 +1,346 @@
+{% extends "base.html" %}
+
+{% block title %}待办任务 - 巡检数据可视化{% endblock %}
+
+{% block content %}
+<div class="mb-5 d-flex justify-content-between align-items-start flex-wrap gap-3">
+    <div>
+        <h1 class="mb-2">待办任务</h1>
+        <p class="text-muted">每日待办执行与完成情况跟踪，支持临时待办与周期固定待办</p>
+    </div>
+    <div>
+        <a class="store-add-btn" href="/reports" style="text-decoration:none;">📊 日报 / 周报 / 月报</a>
+    </div>
+</div>
+
+{# ── 日期切换 ── #}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <button class="ticket-tab" onclick="shiftDate(-1)">‹ 前一天</button>
+    <a class="ticket-tab {% if view_date == today %}ticket-tab-active{% endif %}" href="/todo">今天</a>
+    <button class="ticket-tab" onclick="shiftDate(1)">后一天 ›</button>
+    <input type="date" id="date-jump" class="form-control form-control-sm" value="{{ view_date }}"
+           style="width:auto;background:var(--bg-input);border:1px solid var(--border-input);color:var(--text);border-radius:10px;">
+    <span class="flex-grow-1"></span>
+    <span style="font-size:0.85rem;color:var(--text-muted);">{{ view_date_label }} {{ weekday_label }}</span>
+</div>
+
+{# ── 统计栏 ── #}
+<div class="stats-bar mb-4">
+    <div class="stat-item">
+        <span class="stat-num">{{ total_count }}</span>
+        <span class="stat-label">全部</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item stat-normal">
+        <span class="stat-num">{{ done_count }}</span>
+        <span class="stat-label">已完成</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item stat-warning">
+        <span class="stat-num">{{ total_count - done_count }}</span>
+        <span class="stat-label">未完成</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item stat-norecord">
+        <span class="stat-num">{{ ((done_count / total_count * 100)|round(1)) if total_count else 0 }}%</span>
+        <span class="stat-label">完成率</span>
+    </div>
+</div>
+
+<div class="row g-4">
+    {# ── 左侧：当日待办列表 ── #}
+    <div class="col-lg-7">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title mb-3">当日待办（{{ tasks|length }}）</h5>
+                <div id="task-list" class="todo-list">
+                    {% for t in tasks %}
+                    <div class="todo-item {% if t.status == 'done' %}todo-done{% elif t.status == 'expired' %}todo-expired{% endif %}" data-id="{{ t.id }}">
+                        <input type="checkbox" class="todo-check" {% if t.status == 'done' %}checked{% endif %} title="标记完成">
+                        <div class="todo-body" style="min-width:0;flex:1;">
+                            <div class="todo-title">{{ t.title }}</div>
+                            {% if t.notes %}<div class="todo-notes">{{ t.notes }}</div>{% endif %}
+                            <div class="todo-meta">
+                                <span class="badge todo-type-{% if t.task_type == 'routine' %}routine{% else %}adhoc{% endif %}">
+                                    {{ t.task_type_label }}{% if t.task_type == 'routine' %} · {{ t.repeat_rule_label }}{% endif %}
+                                </span>
+                                {% if t.status == 'done' and t.done_at %}<span>✓ {{ t.done_at }}</span>
+                                {% elif t.status == 'expired' %}<span style="color:#ef4444;">已过期</span>
+                                {% elif t.status == 'skipped' %}<span>已跳过</span>
+                                {% endif %}
+                                <span>创建：{{ t.created_by }}</span>
+                            </div>
+                        </div>
+                        <div class="todo-actions">
+                            <button class="todo-btn" onclick="editTodo({{ t.id }}, {{ t.title|tojson }}, {{ (t.notes or '')|tojson }})" title="编辑">✏️</button>
+                            <button class="todo-btn" onclick="skipTodo({{ t.id }})" title="跳过">⏭</button>
+                            <button class="todo-btn" onclick="deleteTodo({{ t.id }})" title="删除">🗑</button>
+                        </div>
+                    </div>
+                    {% else %}
+                    <div class="text-center py-4" style="color:var(--text-muted);">
+                        当天暂无待办，快在右侧添加吧
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {# ── 右侧：添加 + 明日 + 周期模板 ── #}
+    <div class="col-lg-5">
+        {# 添加待办 #}
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5 class="card-title mb-3">添加待办</h5>
+                <div class="mb-2 d-flex gap-2">
+                    <button class="ticket-tab ticket-tab-active" id="tab-adhoc" onclick="switchType('adhoc')">临时待办</button>
+                    <button class="ticket-tab" id="tab-routine" onclick="switchType('routine')">周期固定待办</button>
+                </div>
+                <input type="text" id="td-title" class="form-control mb-2" placeholder="待办内容，如：检查核心交换机运行状态" maxlength="200">
+                <textarea id="td-notes" class="form-control mb-2" rows="2" placeholder="补充说明（可选）"></textarea>
+                <div class="mb-2" id="adhoc-date-row">
+                    <label class="form-label" style="font-size:0.8rem;color:var(--text-muted);">执行日期（选明天即为次日待办）</label>
+                    <input type="date" id="td-due-date" class="form-control form-control-sm" value="{{ view_date }}">
+                </div>
+                <div class="mb-2" id="routine-row" style="display:none;">
+                    <label class="form-label" style="font-size:0.8rem;color:var(--text-muted);">重复规则</label>
+                    <select id="td-repeat" class="form-control form-control-sm mb-1" onchange="toggleRepeatDays()">
+                        <option value="daily">每天</option>
+                        <option value="weekdays">工作日（周一至周五）</option>
+                        <option value="weekly">每周指定</option>
+                    </select>
+                    <div id="repeat-days-row" style="display:none;" class="d-flex flex-wrap gap-2 mt-1">
+                        {% for name in weekday_names %}
+                        <label class="d-flex align-items-center gap-1" style="font-size:0.8rem;cursor:pointer;">
+                            <input type="checkbox" class="repeat-day" value="{{ loop.index0 }}"> {{ name }}
+                        </label>
+                        {% endfor %}
+                    </div>
+                </div>
+                <button class="store-add-btn w-100" onclick="submitTodo()">＋ 添加待办</button>
+            </div>
+        </div>
+
+        {# 明日待办 #}
+        <div class="card mb-3">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="card-title mb-0">⏭ 明日待办（提前规划）</h6>
+                    <button class="btn btn-sm todo-btn-add" onclick="quickAddTomorrow()">＋ 快捷添加</button>
+                </div>
+                <div id="tomorrow-list">
+                    {% for t in tomorrow_tasks %}
+                    <div class="todo-item todo-item-sm {% if t.status == 'done' %}todo-done{% endif %}" data-id="{{ t.id }}">
+                        <div class="todo-body" style="min-width:0;flex:1;">
+                            <div class="todo-title" style="font-size:0.85rem;">{{ t.title }}</div>
+                        </div>
+                        <div class="todo-actions">
+                            <button class="todo-btn" onclick="deleteTodo({{ t.id }})" title="删除">🗑</button>
+                        </div>
+                    </div>
+                    {% else %}
+                    <div class="text-muted" style="font-size:0.82rem;">明日暂无安排</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        {# 周期固定待办模板 #}
+        <div class="card">
+            <div class="card-body">
+                <h6 class="card-title mb-2">🔁 周期固定待办（{{ routine_templates|length }}）</h6>
+                <div id="routine-list">
+                    {% for t in routine_templates %}
+                    <div class="todo-item todo-item-sm" data-id="{{ t.id }}">
+                        <div class="todo-body" style="min-width:0;flex:1;">
+                            <div class="todo-title" style="font-size:0.85rem;">{{ t.title }}</div>
+                            <div class="todo-meta">
+                                <span>{{ t.repeat_rule_label }}</span>
+                                {% if t.repeat_days %}<span>（{% for d in t.repeat_days %}{{ weekday_names[d] }}{% if not loop.last %}、{% endif %}{% endfor %}）</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="todo-actions">
+                            <button class="todo-btn" onclick="deleteTodo({{ t.id }})" title="删除（不再生成实例）">🗑</button>
+                        </div>
+                    </div>
+                    {% else %}
+                    <div class="text-muted" style="font-size:0.82rem;">暂无周期待办模板。添加时选择「周期固定待办」即可每天/每周自动生成</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# ── 快捷添加明日待办弹窗 ── #}
+<div class="modal fade" id="tomorrowModal" tabindex="-1">
+    <div class="modal-dialog modal-sm">
+        <div class="modal-content" style="background:var(--bg-modal);border:1px solid var(--border);border-radius:16px;">
+            <div class="modal-header" style="border-bottom:1px solid var(--border);">
+                <h5 class="modal-title" style="color:var(--text-heading);font-weight:600;">添加明日待办</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="text" id="tm-title" class="form-control mb-2" placeholder="明日待办内容" maxlength="200">
+                <textarea id="tm-notes" class="form-control" rows="2" placeholder="补充说明（可选）"></textarea>
+            </div>
+            <div class="modal-footer" style="border-top:1px solid var(--border);">
+                <button type="button" class="btn btn-sm" data-bs-dismiss="modal" style="background:var(--bg-elevated);color:var(--text-secondary);border:1px solid var(--border);border-radius:10px;">取消</button>
+                <button type="button" class="btn btn-sm" onclick="submitTomorrow()" style="background:var(--primary);color:#fff;border:none;border-radius:10px;padding:0.4rem 1.1rem;">添加</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_css %}
+<style>
+.todo-list{display:flex;flex-direction:column;gap:0.55rem;}
+.todo-item{display:flex;align-items:flex-start;gap:0.7rem;background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:0.75rem 0.9rem;transition:all .15s;}
+.todo-item:hover{border-color:var(--border-hover);}
+.todo-item-sm{padding:0.5rem 0.7rem;}
+.todo-done{opacity:0.55;}
+.todo-done .todo-title{text-decoration:line-through;}
+.todo-expired{border-color:rgba(239,68,68,0.35);}
+.todo-check{width:17px;height:17px;margin-top:0.2rem;accent-color:var(--primary);cursor:pointer;flex-shrink:0;}
+.todo-title{color:var(--text);font-size:0.9rem;font-weight:500;word-break:break-word;}
+.todo-notes{color:var(--text-muted);font-size:0.8rem;margin-top:0.15rem;white-space:pre-wrap;}
+.todo-meta{display:flex;flex-wrap:wrap;gap:0.6rem;font-size:0.72rem;color:var(--text-muted);margin-top:0.3rem;}
+.todo-type-adhoc{background:rgba(59,130,246,0.15);color:#3b82f6;font-size:0.7rem;}
+.todo-type-routine{background:rgba(139,92,246,0.15);color:#8b5cf6;font-size:0.7rem;}
+.todo-actions{display:flex;gap:0.25rem;flex-shrink:0;}
+.todo-btn{background:transparent;border:none;cursor:pointer;font-size:0.85rem;padding:0.15rem 0.3rem;border-radius:6px;opacity:0.6;transition:all .15s;}
+.todo-btn:hover{opacity:1;background:var(--bg-elevated);}
+.todo-btn-add{background:var(--primary);color:#fff;border:none;border-radius:8px;padding:0.25rem 0.7rem;font-size:0.78rem;}
+</style>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+var VIEW_DATE = '{{ view_date }}';
+var TODAY_STR = '{{ view_date if view_date == today else "" }}';
+var currentType = 'adhoc';
+
+function escHtml(s){var d=document.createElement('div');d.textContent=s==null?'':String(s);return d.innerHTML;}
+
+function shiftDate(days) {
+    var d = new Date(VIEW_DATE + 'T00:00:00');
+    d.setDate(d.getDate() + days);
+    var iso = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+    window.location.href = '/todo?date=' + iso;
+}
+
+document.getElementById('date-jump').addEventListener('change', function() {
+    if (this.value) window.location.href = '/todo?date=' + this.value;
+});
+
+function switchType(type) {
+    currentType = type;
+    document.getElementById('tab-adhoc').classList.toggle('ticket-tab-active', type === 'adhoc');
+    document.getElementById('tab-routine').classList.toggle('ticket-tab-active', type === 'routine');
+    document.getElementById('adhoc-date-row').style.display = type === 'adhoc' ? '' : 'none';
+    document.getElementById('routine-row').style.display = type === 'routine' ? '' : 'none';
+}
+
+function toggleRepeatDays() {
+    var rule = document.getElementById('td-repeat').value;
+    document.getElementById('repeat-days-row').style.display = rule === 'weekly' ? 'flex' : 'none';
+}
+
+function submitTodo() {
+    var title = document.getElementById('td-title').value.trim();
+    if (!title) { alert('请填写待办内容'); return; }
+    var body = {
+        title: title,
+        notes: document.getElementById('td-notes').value.trim(),
+        task_type: currentType,
+        due_date: document.getElementById('td-due-date').value || null
+    };
+    if (currentType === 'routine') {
+        body.repeat_rule = document.getElementById('td-repeat').value;
+        if (body.repeat_rule === 'weekly') {
+            body.repeat_days = Array.from(document.querySelectorAll('.repeat-day:checked')).map(function(c){ return parseInt(c.value, 10); });
+        }
+    }
+    fetch('/api/todo', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});})
+    .then(function(res){
+        if (res.ok && res.data.ok) { window.location.reload(); }
+        else { alert(res.data.error || '添加失败'); }
+    }).catch(function(){ alert('添加失败'); });
+}
+
+// 勾选完成/取消完成
+document.querySelectorAll('.todo-check').forEach(function(cb) {
+    cb.addEventListener('change', function() {
+        var item = cb.closest('.todo-item');
+        var id = item.dataset.id;
+        fetch('/api/todo/' + id + '/status', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({status: cb.checked ? 'done' : 'pending'})
+        }).then(function(r){return r.json();})
+        .then(function(d){ if (d.ok) { window.location.reload(); } else { alert(d.error || '操作失败'); cb.checked = !cb.checked; } })
+        .catch(function(){ cb.checked = !cb.checked; });
+    });
+});
+
+function skipTodo(id) {
+    fetch('/api/todo/' + id + '/status', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({status: 'skipped'})
+    }).then(function(r){return r.json();})
+    .then(function(d){ if (d.ok) { window.location.reload(); } else { alert(d.error || '操作失败'); } });
+}
+
+function editTodo(id, title, notes) {
+    var newTitle = prompt('修改待办内容：', title);
+    if (newTitle === null) return;
+    newTitle = newTitle.trim();
+    if (!newTitle) { alert('内容不能为空'); return; }
+    var newNotes = prompt('修改补充说明（可留空）：', notes);
+    if (newNotes === null) newNotes = notes;
+    fetch('/api/todo/' + id, {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({title: newTitle, notes: newNotes || ''})
+    }).then(function(r){return r.json();})
+    .then(function(d){ if (d.ok) { window.location.reload(); } else { alert(d.error || '修改失败'); } });
+}
+
+function deleteTodo(id) {
+    if (!confirm('确定删除该待办？')) return;
+    fetch('/api/todo/' + id, { method: 'DELETE' })
+    .then(function(r){return r.json();})
+    .then(function(d){ if (d.ok) { window.location.reload(); } else { alert(d.error || '删除失败'); } });
+}
+
+// 明日待办
+function quickAddTomorrow() {
+    new bootstrap.Modal(document.getElementById('tomorrowModal')).show();
+    setTimeout(function(){ document.getElementById('tm-title').focus(); }, 300);
+}
+
+function submitTomorrow() {
+    var title = document.getElementById('tm-title').value.trim();
+    if (!title) { alert('请填写待办内容'); return; }
+    fetch('/api/todo/tomorrow', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            title: title,
+            notes: document.getElementById('tm-notes').value.trim()
+        })
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});})
+    .then(function(res){
+        if (res.ok && res.data.ok) { window.location.reload(); }
+        else { alert(res.data.error || '添加失败'); }
+    });
+}
+</script>
+{% endblock %}

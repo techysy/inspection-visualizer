@@ -49,6 +49,12 @@
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'main.tickets_page' %}active{% endif %}" href="/tickets">工单</a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint in ('main.todo_page', 'main.reports_page') %}active{% endif %}" href="/todo">待办周报</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.endpoint == 'main.subsystem_probe_page' %}active{% endif %}" href="/subsystem-probe">接口探测</a>
+                    </li>
                     {% if session.get('is_admin') %}
                     <li class="nav-item">
                         <a class="nav-link {% if request.endpoint == 'main.bulk_import' %}active{% endif %}" href="/import">导入导出</a>

@@ -1,0 +1,285 @@
+{% extends "base.html" %}
+
+{% block title %}日报周报月报 - 巡检数据可视化{% endblock %}
+
+{% block content %}
+<div class="mb-5">
+    <h1 class="mb-2">日报 / 周报 / 月报</h1>
+    <p class="text-muted">自动汇总巡检记录、待办完成情况与工单动态，一键生成报告并复制</p>
+</div>
+
+{# ── 概览统计 ── #}
+<div class="row g-3 mb-4">
+    <div class="col-md-4">
+        <div class="card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="card-title mb-0" style="font-size:0.9rem;">今日概览</h6>
+                    <span class="film-tag tag-format">{{ today }}</span>
+                </div>
+                <div class="report-quick-stats">
+                    <div>巡检 <b class="text-info">{{ today_stats.records.total }}</b> 次
+                        （正常 {{ today_stats.records.normal }} / 需关注 {{ today_stats.records.warning }} / 异常 {{ today_stats.records.error }}）</div>
+                    <div>待办 <b class="text-success">{{ today_stats.todos.done }}</b>/{{ today_stats.todos.total }} 完成
+                        （{{ today_stats.todos.completion_rate }}%）</div>
+                    <div>工单 新增 {{ today_stats.tickets.new }} / 解决 {{ today_stats.tickets.resolved }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="card-title mb-0" style="font-size:0.9rem;">本周概览</h6>
+                    <span class="film-tag tag-format">{{ monday }} 起</span>
+                </div>
+                <div class="report-quick-stats">
+                    <div>巡检 <b class="text-info">{{ week_stats.records.total }}</b> 次
+                        （正常 {{ week_stats.records.normal }} / 异常 {{ week_stats.records.error }}）</div>
+                    <div>待办 <b class="text-success">{{ week_stats.todos.done }}</b>/{{ week_stats.todos.total }} 完成
+                        （{{ week_stats.todos.completion_rate }}%）</div>
+                    <div>工单 新增 {{ week_stats.tickets.new }} / 解决 {{ week_stats.tickets.resolved }}，未关闭 {{ week_stats.tickets.open_now }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-4">
+        <div class="card h-100">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h6 class="card-title mb-0" style="font-size:0.9rem;">本月概览</h6>
+                    <span class="film-tag tag-format">{{ month_start }} 起</span>
+                </div>
+                <div class="report-quick-stats">
+                    <div>巡检 <b class="text-info">{{ month_stats.records.total }}</b> 次
+                        （正常 {{ month_stats.records.normal }} / 异常 {{ month_stats.records.error }}）</div>
+                    <div>待办 <b class="text-success">{{ month_stats.todos.done }}</b>/{{ month_stats.todos.total }} 完成
+                        （{{ month_stats.todos.completion_rate }}%）</div>
+                    <div>工单 新增 {{ month_stats.tickets.new }} / 解决 {{ month_stats.tickets.resolved }}，未关闭 {{ month_stats.tickets.open_now }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-4">
+    {# ── 左侧：生成报告 ── #}
+    <div class="col-lg-5">
+        <div class="card mb-3">
+            <div class="card-body">
+                <h5 class="card-title mb-3">生成报告</h5>
+                <div class="mb-3 d-flex flex-wrap gap-2">
+                    <button class="ticket-tab ticket-tab-active" id="tab-daily" onclick="switchReportType('daily')">日报</button>
+                    <button class="ticket-tab" id="tab-weekly" onclick="switchReportType('weekly')">周报</button>
+                    <button class="ticket-tab" id="tab-monthly" onclick="switchReportType('monthly')">月报</button>
+                </div>
+
+                <div id="daily-opts" class="mb-3">
+                    <label class="form-label" style="font-size:0.8rem;color:var(--text-muted);">报告日期</label>
+                    <input type="date" id="daily-date" class="form-control form-control-sm" value="{{ today }}">
+                </div>
+
+                <div id="weekly-opts" class="mb-3" style="display:none;">
+                    <label class="form-label" style="font-size:0.8rem;color:var(--text-muted);">报告范围</label>
+                    <select id="weekly-mode" class="form-control form-control-sm">
+                        <option value="this_week">本周（周一起至今）</option>
+                        <option value="last_week">上周（周一 ~ 周日）</option>
+                    </select>
+                </div>
+
+                <div id="monthly-opts" class="mb-3" style="display:none;">
+                    <label class="form-label" style="font-size:0.8rem;color:var(--text-muted);">报告范围</label>
+                    <select id="monthly-mode" class="form-control form-control-sm">
+                        <option value="this_month">本月（1号起至今）</option>
+                        <option value="last_month">上月（整月）</option>
+                    </select>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label" style="font-size:0.8rem;color:var(--text-muted);">手动补充内容（附加到报告末尾，可选）</label>
+                    <textarea id="extra-content" class="form-control" rows="4" placeholder="如：今日完成机房巡检，重点处理了××异常…&#10;明日计划：…"></textarea>
+                </div>
+
+                <button class="store-add-btn w-100" id="btn-generate" onclick="generateReport()">
+                    ⚡ 生成报告
+                </button>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-body">
+                <h6 class="card-title mb-2">报告内容说明</h6>
+                <ul class="mb-0 text-muted" style="font-size:0.8rem;padding-left:1.1rem;line-height:1.8;">
+                    <li>自动汇总：待办完成率、巡检次数与结果分布、异常对象清单、工单新增/解决</li>
+                    <li>同一周期重复生成会更新覆盖（统计数据取最新）</li>
+                    <li>生成后点击「复制全文」即可直接粘贴到钉钉 / 企业微信 / 邮件</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    {# ── 右侧：历史报告 ── #}
+    <div class="col-lg-7">
+        <div class="card">
+            <div class="card-body">
+                <h5 class="card-title mb-3">历史报告（{{ reports|length }}）</h5>
+                <div class="report-list">
+                    {% for r in reports %}
+                    <div class="report-item" onclick="viewReport({{ r.id }})">
+                        <span class="badge report-type-{% if r.report_type == 'daily' %}daily{% elif r.report_type == 'weekly' %}weekly{% else %}monthly{% endif %}">
+                            {% if r.report_type == 'daily' %}日报{% elif r.report_type == 'weekly' %}周报{% else %}月报{% endif %}
+                        </span>
+                        <div style="min-width:0;flex:1;">
+                            <div class="report-title">{{ r.title }}</div>
+                            <div class="report-meta">{{ r.created_by }} · {{ r.created_at }}</div>
+                        </div>
+                        <span class="report-view-btn">查看</span>
+                    </div>
+                    {% else %}
+                    <div class="text-center py-4" style="color:var(--text-muted);">暂无报告，从左侧生成第一份吧</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# ── 报告详情弹窗 ── #}
+<div class="modal fade" id="reportModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content" style="background:var(--bg-modal);border:1px solid var(--border);border-radius:16px;">
+            <div class="modal-header" style="border-bottom:1px solid var(--border);">
+                <h5 class="modal-title" id="rp-title" style="color:var(--text-heading);font-weight:600;"></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <pre id="rp-content" class="report-content"></pre>
+            </div>
+            <div class="modal-footer" style="border-top:1px solid var(--border);">
+                <button type="button" class="btn btn-sm" onclick="deleteCurrentReport()" id="rp-delete-btn"
+                        style="background:transparent;color:#ef4444;border:1px solid #ef444455;border-radius:10px;display:none;">删除</button>
+                <button type="button" class="btn btn-sm" onclick="copyReport()"
+                        style="background:var(--primary);color:#fff;border:none;border-radius:10px;padding:0.4rem 1.2rem;">📋 复制全文</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_css %}
+<style>
+.report-quick-stats{display:flex;flex-direction:column;gap:0.35rem;font-size:0.82rem;color:var(--text-secondary);}
+.report-quick-stats b{font-size:0.95rem;}
+.report-list{display:flex;flex-direction:column;gap:0.55rem;max-height:34rem;overflow-y:auto;}
+.report-item{display:flex;align-items:center;gap:0.8rem;background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:0.7rem 0.95rem;cursor:pointer;transition:all .15s;}
+.report-item:hover{border-color:var(--border-hover);transform:translateY(-1px);}
+.report-title{color:var(--text);font-size:0.9rem;font-weight:500;}
+.report-meta{color:var(--text-muted);font-size:0.74rem;margin-top:0.1rem;}
+.report-view-btn{font-size:0.78rem;color:var(--accent);white-space:nowrap;}
+.report-type-daily{background:rgba(59,130,246,0.15);color:#3b82f6;font-size:0.72rem;flex-shrink:0;}
+.report-type-weekly{background:rgba(139,92,246,0.15);color:#8b5cf6;font-size:0.72rem;flex-shrink:0;}
+.report-type-monthly{background:rgba(245,158,11,0.18);color:#f59e0b;font-size:0.72rem;flex-shrink:0;}
+.report-content{background:var(--bg-elevated);border:1px solid var(--border);border-radius:12px;padding:1.1rem 1.25rem;font-size:0.88rem;line-height:1.9;color:var(--text);white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow-y:auto;margin:0;font-family:inherit;}
+</style>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+var currentReportType = 'daily';
+var currentReportId = null;
+var currentIsAdmin = {{ 'true' if current_is_admin else 'false' }};
+
+function switchReportType(type) {
+    currentReportType = type;
+    ['daily', 'weekly', 'monthly'].forEach(function(t) {
+        document.getElementById('tab-' + t).classList.toggle('ticket-tab-active', t === type);
+    });
+    document.getElementById('daily-opts').style.display = type === 'daily' ? '' : 'none';
+    document.getElementById('weekly-opts').style.display = type === 'weekly' ? '' : 'none';
+    document.getElementById('monthly-opts').style.display = type === 'monthly' ? '' : 'none';
+}
+
+function generateReport() {
+    var body = { report_type: currentReportType, extra_content: document.getElementById('extra-content').value };
+    if (currentReportType === 'daily') {
+        body.date = document.getElementById('daily-date').value || null;
+    } else if (currentReportType === 'weekly') {
+        body.mode = document.getElementById('weekly-mode').value;
+    } else {
+        body.mode = document.getElementById('monthly-mode').value;
+    }
+
+    var btn = document.getElementById('btn-generate');
+    btn.disabled = true;
+    btn.textContent = '生成中...';
+
+    fetch('/api/reports/generate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});})
+    .then(function(res){
+        btn.disabled = false;
+        btn.textContent = '⚡ 生成报告';
+        if (res.ok && res.data.ok) {
+            viewReport(res.data.id);
+        } else {
+            alert(res.data.error || '生成失败');
+        }
+    }).catch(function(){
+        btn.disabled = false;
+        btn.textContent = '⚡ 生成报告';
+        alert('生成失败');
+    });
+}
+
+function viewReport(id) {
+    fetch('/api/reports/' + id).then(function(r){return r.json();}).then(function(d){
+        if (d.error) { alert(d.error); return; }
+        currentReportId = id;
+        document.getElementById('rp-title').textContent = d.title;
+        document.getElementById('rp-content').textContent = d.content || '（空报告）';
+        document.getElementById('rp-delete-btn').style.display = currentIsAdmin ? '' : 'none';
+        new bootstrap.Modal(document.getElementById('reportModal')).show();
+    });
+}
+
+function copyReport() {
+    var text = document.getElementById('rp-content').textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function(){ alert('已复制到剪贴板，可直接粘贴'); })
+        .catch(function(){ fallbackCopy(text); });
+    } else {
+        fallbackCopy(text);
+    }
+}
+
+function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); alert('已复制到剪贴板'); }
+    catch(e) { alert('复制失败，请手动选择文本复制'); }
+    document.body.removeChild(ta);
+}
+
+function deleteCurrentReport() {
+    if (!currentReportId) return;
+    if (!confirm('确定删除该报告？')) return;
+    fetch('/api/reports/' + currentReportId, { method: 'DELETE' })
+    .then(function(r){return r.json();})
+    .then(function(d){
+        if (d.ok) {
+            bootstrap.Modal.getInstance(document.getElementById('reportModal')).hide();
+            window.location.reload();
+        } else {
+            alert(d.error || '删除失败');
+        }
+    });
+}
+</script>
+{% endblock %}

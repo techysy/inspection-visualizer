@@ -145,6 +145,58 @@ class TicketComment(Base):
     author = relationship('Inspector')
 
 
+class TodoTask(Base):
+    """待办任务（临时 / 周期固定）"""
+    __tablename__ = 'todo_tasks'
+
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), nullable=False)              # 待办内容
+    notes = Column(Text)                                     # 补充说明
+    # 任务来源：adhoc=临时待办 / routine=周期固定待办
+    task_type = Column(String(20), default='adhoc', nullable=False)
+    # 周期待办重复规则：daily=每天 / weekdays=工作日 / weekly=每周 / none=不重复
+    repeat_rule = Column(String(20), default='none')
+    # weekly 时生效：0=周一 ... 6=周日，可存 "1,3,5" 这样的多选
+    repeat_days = Column(String(20))
+    # 执行日期（临时待办指定哪天做；周期待办为生成实例的日期）
+    due_date = Column(Date)                                  # 计划执行日期
+    # 状态：pending=待完成 / done=已完成 / skipped=已跳过 / expired=已过期
+    status = Column(String(20), default='pending', nullable=False)
+    done_at = Column(DateTime)                               # 完成时间
+    done_note = Column(Text)                                 # 完成备注/结果
+    # 创建自（前一天添加次日待办的标记）
+    planned_from_date = Column(Date)                         # 计划创建日期（哪天添加的）
+    # 来源模板 id（周期实例指向生成它的周期待办本体；模板自身为空）
+    template_id = Column(Integer, ForeignKey('todo_tasks.id'))
+    created_by_id = Column(Integer, ForeignKey('inspectors.id'))
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    creator = relationship('Inspector', foreign_keys=[created_by_id])
+
+
+class DailyReport(Base):
+    """日报 / 周报"""
+    __tablename__ = 'daily_reports'
+
+    id = Column(Integer, primary_key=True)
+    # report_type: daily=日报 / weekly=周报
+    report_type = Column(String(10), default='daily', nullable=False)
+    # 报告归属日期（日报=当天；周报=起始日）
+    report_date = Column(Date, nullable=False)
+    # 周报的结束日期（日报为空）
+    end_date = Column(Date)
+    # 报告标题（如「2026-11-09 日报」「2026-11-03 ~ 11-09 周报」）
+    title = Column(String(200))
+    content = Column(Text)                                   # 正文（Markdown/纯文本）
+    # 自动汇总的巡检/工单/待办数据快照 JSON
+    stats_snapshot = Column(Text)
+    created_by_id = Column(Integer, ForeignKey('inspectors.id'))
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    creator = relationship('Inspector', foreign_keys=[created_by_id])
+
+
 def init_db():
     Base.metadata.create_all(engine)
 
@@ -201,6 +253,32 @@ def init_db():
             'count': 'INTEGER DEFAULT 0',
             'raw_count': 'INTEGER DEFAULT 0',
             'created_at': 'DATETIME',
+        },
+        'todo_tasks': {
+            'title': 'VARCHAR(200) NOT NULL DEFAULT \'\'',
+            'notes': 'TEXT',
+            'task_type': 'VARCHAR(20) DEFAULT \'adhoc\'',
+            'repeat_rule': 'VARCHAR(20) DEFAULT \'none\'',
+            'repeat_days': 'VARCHAR(20)',
+            'due_date': 'DATE',
+            'status': 'VARCHAR(20) DEFAULT \'pending\'',
+            'done_at': 'DATETIME',
+            'done_note': 'TEXT',
+            'planned_from_date': 'DATE',
+            'template_id': 'INTEGER',
+            'created_by_id': 'INTEGER',
+            'created_at': 'DATETIME',
+        },
+        'daily_reports': {
+            'report_type': 'VARCHAR(10) DEFAULT \'daily\'',
+            'report_date': 'DATE NOT NULL',
+            'end_date': 'DATE',
+            'title': 'VARCHAR(200)',
+            'content': 'TEXT',
+            'stats_snapshot': 'TEXT',
+            'created_by_id': 'INTEGER',
+            'created_at': 'DATETIME',
+            'updated_at': 'DATETIME',
         },
     }
 

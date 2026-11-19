@@ -12,7 +12,7 @@ const repoRoot = path.resolve(pkgRoot, "..");
 const appDir = path.join(pkgRoot, "app");
 
 const FILES = [
-  "app.py", "app_factory.py", "app_routes.py", "config.py", "csv_watch.py", "ocr.py", "run_server.py",
+  "app.py", "app_factory.py", "app_routes.py", "config.py", "csv_watch.py", "probe.py", "ocr.py", "run_server.py",
   "dashboard_types.json", "global_vars.json", "ocr_config.json", "requirements.txt",
   "README.md", "LICENSE",
 ];

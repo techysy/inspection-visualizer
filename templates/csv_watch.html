@@ -56,12 +56,15 @@
                         <label class="form-label">自动建对象的类型</label>
                         <input type="text" class="form-control form-control-sm" id="cfg-dtype" value="监控">
                     </div>
-                    <div class="col-6 mb-3 d-flex align-items-end">
-                        <div class="form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="cfg-auto-create" checked>
-                            <label class="form-check-label" for="cfg-auto-create" style="font-size:0.85rem">区域无匹配时自动创建对象</label>
-                        </div>
+                    <div class="col-6 mb-3">
+                        <label class="form-label">自动建对象的名称</label>
+                        <input type="text" class="form-control form-control-sm" id="cfg-obj-name" placeholder="如：智慧城管平台（留空用区域名）">
+                        <small class="text-muted" style="font-size:0.75rem;">新建对象以此为系统名，区域填入位置</small>
                     </div>
+                </div>
+                <div class="form-check form-switch mb-3">
+                    <input class="form-check-input" type="checkbox" id="cfg-auto-create" checked>
+                    <label class="form-check-label" for="cfg-auto-create" style="font-size:0.85rem">区域无匹配时自动创建对象</label>
                 </div>
                 <div class="form-check form-switch mb-3">
                     <input class="form-check-input" type="checkbox" id="cfg-enabled">
@@ -185,6 +188,7 @@
             document.getElementById('cfg-interval').value = c.interval || 15;
             document.getElementById('cfg-pattern').value = c.file_pattern || '*.csv';
             document.getElementById('cfg-dtype').value = c.device_type || '监控';
+            document.getElementById('cfg-obj-name').value = c.object_name || '';
             document.getElementById('cfg-auto-create').checked = !!c.auto_create_objects;
             document.getElementById('cfg-enabled').checked = !!c.enabled;
             document.getElementById('cfg-move').checked = !!c.move_processed;
@@ -197,6 +201,7 @@
             interval: parseInt(document.getElementById('cfg-interval').value, 10) || 15,
             file_pattern: document.getElementById('cfg-pattern').value.trim() || '*.csv',
             device_type: document.getElementById('cfg-dtype').value.trim() || '监控',
+            object_name: document.getElementById('cfg-obj-name').value.trim(),
             auto_create_objects: document.getElementById('cfg-auto-create').checked,
             enabled: document.getElementById('cfg-enabled').checked,
             move_processed: document.getElementById('cfg-move').checked

@@ -49,6 +49,7 @@ DEFAULT_CONFIG = {
     'interval': 15,               # 扫描间隔（秒）
     'file_pattern': '*.csv',      # 只处理匹配的文件（支持通配符）
     'auto_create_objects': True,  # 区域无匹配对象时自动创建
+    'object_name': '',            # 自动创建对象时的系统名称（留空则默认使用区域名称）
     'device_type': '监控',         # 自动创建对象时的类型
     'move_processed': True,       # 导入后把文件移入 processed/ 子目录
 }
@@ -110,6 +111,8 @@ def save_config(cfg):
     clean['enabled'] = bool(clean['enabled'])
     clean['watch_dir'] = str(clean['watch_dir'] or '').strip()
     clean['auto_create_objects'] = bool(clean['auto_create_objects'])
+    clean['object_name'] = str(clean.get('object_name') or '').strip()
+    clean['device_type'] = str(clean.get('device_type') or DEFAULT_CONFIG['device_type']).strip()
     clean['move_processed'] = bool(clean['move_processed'])
     _save_json(CONFIG_PATH, clean)
     return clean
@@ -268,22 +271,84 @@ def _build_status_detail(d, labels):
                      if not p.startswith('未检测: 0') and not p.startswith('白名单: 0'))
 
 
-def _match_object(name, all_objects, reserved_names=frozenset()):
-    """区域名匹配巡检对象：先精确同名，再双向包含（与 _match_object 语义一致）。
-
-    reserved_names 是本文件中其他行正在精确使用的对象名——防止短名（如「无人机」）
-    被另一行的长名（如「无人机楼顶监控」）模糊匹配抢走。
+def _area_candidates(name, aliases=None):
+    """区域名的候选匹配串：别名归一后全名 + 原名 + 层级路径末段（小写去重）。
+    Pass 1 与 _match_object 共用，保证两个匹配器对候选的口径一致。
     """
-    name_lower = name.lower()
-    exact = next((o for o in all_objects if (o.name or '').lower() == name_lower), None)
-    if exact:
-        return exact
-    for obj in all_objects:
-        obj_name_lower = (obj.name or '').lower()
-        if obj_name_lower in reserved_names:
-            continue
-        if obj_name_lower and (obj_name_lower in name_lower or name_lower in obj_name_lower):
-            return obj
+    aliases = aliases or {}
+    cands = []
+    for a in [aliases.get(name, name), name]:
+        ac = (a or '').strip().lower()
+        if ac and ac not in cands:
+            cands.append(ac)
+        for sep in ['/', '\\']:
+            if sep in (a or ''):
+                parts = [p.strip().lower() for p in a.split(sep) if p.strip()]
+                if parts and parts[-1] not in cands:
+                    cands.append(parts[-1])
+    return cands
+
+
+def _match_object_exact(name, all_objects, aliases=None):
+    """只按 精确位置 -> 精确名称 匹配（不含模糊）：同一区域多行可共享同一对象"""
+    if not name:
+        return None
+    candidates = _area_candidates(name, aliases)
+    for cand in candidates:
+        for obj in all_objects:
+            if (obj.location or '').strip().lower() == cand:
+                return obj
+    for cand in candidates:
+        for obj in all_objects:
+            if (obj.name or '').strip().lower() == cand:
+                return obj
+    return None
+
+
+def _match_object(name, all_objects, reserved_ids=frozenset(), aliases=None):
+    """区域名匹配巡检对象：
+    支持位置匹配、名称匹配、位置别名以及层级路径拆分。
+    按 精确位置 -> 精确名称 -> 包含位置 -> 包含名称 顺序判定。
+    reserved_ids 中的对象不参与匹配（防止其他行精确命中的对象被模糊匹配抢占）。
+    """
+    if not name:
+        return None
+    candidates = _area_candidates(name, aliases)
+
+    # 1. 精确匹配 location
+    for cand in candidates:
+        for obj in all_objects:
+            if obj.id in reserved_ids:
+                continue
+            if (obj.location or '').strip().lower() == cand:
+                return obj
+
+    # 2. 精确匹配 name
+    for cand in candidates:
+        for obj in all_objects:
+            if obj.id in reserved_ids:
+                continue
+            if (obj.name or '').strip().lower() == cand:
+                return obj
+
+    # 3. 包含匹配 location
+    for cand in candidates:
+        for obj in all_objects:
+            if obj.id in reserved_ids:
+                continue
+            obj_loc = (obj.location or '').strip().lower()
+            if obj_loc and (obj_loc in cand or cand in obj_loc):
+                return obj
+
+    # 4. 包含匹配 name
+    for cand in candidates:
+        for obj in all_objects:
+            if obj.id in reserved_ids:
+                continue
+            obj_name = (obj.name or '').strip().lower()
+            if obj_name and (obj_name in cand or cand in obj_name):
+                return obj
+
     return None
 
 
@@ -314,30 +379,66 @@ def _existing_metrics_keys(session, obj_id, day):
 
 def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
     """把解析后的区域统计数据写入巡检记录，返回统计信息"""
-    from app_routes import _check_metrics_thresholds, _load_dashboard_types, _sync_virtual_metrics_for_dtype
+    from app_routes import (
+        _check_metrics_thresholds,
+        _load_dashboard_types,
+        _load_global_vars,
+        _sync_virtual_metrics_for_dtype,
+    )
 
     imported = created = skipped_dup = 0
     session = SessionLocal()
     try:
         all_objects = session.query(InspectionObject).filter_by(status='active').all()
-        # 本文件中精确出现的区域名：这些名字的对象只归对应行，防模糊匹配抢占
-        reserved = {d2['area'].lower() for d2 in parsed if d2['area']}
-        reserved_exact = set()
-        for d2 in parsed:
-            m = _match_object(d2['area'], all_objects)
-            if m and (m.name or '').lower() == d2['area'].lower():
-                reserved_exact.add((m.name or '').lower())
-        reserved |= reserved_exact
+        global_vars = _load_global_vars()
+        aliases = global_vars.get('location_aliases', {})
+
+        # 双阶段匹配，防短名抢占：
+        # Pass 1 精确匹配不互斥 —— 同一区域的重复行/别名行归并到同一对象；
+        # Pass 2 模糊匹配只允许落到未被精确命中的对象上，防止短名抢占。
+        matched_map = {}     # row_index -> obj
+        exact_claimed = set()
+
+        # Pass 1: 精确匹配（location / name）
+        for idx, d in enumerate(parsed):
+            area = d.get('area', '')
+            if not area:
+                continue
+            obj = _match_object_exact(area, all_objects, aliases=aliases)
+            if obj:
+                matched_map[idx] = obj
+                exact_claimed.add(obj.id)
+
+        # Pass 2: 对尚未匹配的行尝试包含匹配
+        for idx, d in enumerate(parsed):
+            if idx in matched_map:
+                continue
+            area = d.get('area', '')
+            if not area:
+                continue
+            obj = _match_object(area, all_objects, reserved_ids=exact_claimed, aliases=aliases)
+            if obj:
+                matched_map[idx] = obj
+
         synced_dtypes = set()
-        for d in parsed:
-            obj = _match_object(d['area'], all_objects, reserved_names=reserved)
+        for idx, d in enumerate(parsed):
+            area = d.get('area', '')
+            if not area:
+                continue
+            obj = matched_map.get(idx)
+            if not obj:
+                # 同一区域在本次导入中已自动创建过时归并到该对象，避免建出重复对象
+                obj = _match_object_exact(area, all_objects, aliases=aliases)
             if not obj:
                 if not cfg.get('auto_create_objects', True):
-                    _add_event('skip', f"区域「{d['area']}」无匹配对象，跳过（未开启自动创建）")
+                    _add_event('skip', f"区域「{area}」无匹配对象，跳过（未开启自动创建）")
                     continue
+                # 用户自定义系统名称配置，未配置时回退为区域名称
+                custom_name = (cfg.get('object_name') or '').strip()
+                obj_name = custom_name if custom_name else area
                 obj = InspectionObject(
-                    name=d['area'],
-                    location=d['area'],
+                    name=obj_name,
+                    location=area,
                     device_type=cfg.get('device_type') or DEFAULT_CONFIG['device_type'],
                     description=f'CSV监听自动创建 [{source_name}]',
                     status='active',
@@ -345,6 +446,8 @@ def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
                 session.add(obj)
                 session.flush()
                 all_objects.append(obj)
+                exact_claimed.add(obj.id)   # 新建对象同样不允许被后续行的模糊匹配抢占
+                matched_map[idx] = obj
                 created += 1
                 # 同步所属仪表盘类型的虚拟指标，保证详情页图表开箱可用（每个类型只同步一次）
                 dtype = (obj.device_type or '')
@@ -354,7 +457,7 @@ def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
                             _sync_virtual_metrics_for_dtype(dt, session)
                             synced_dtypes.add(dtype)
                             break
-                _add_event('create', f'自动创建巡检对象「{d["area"]}」')
+                _add_event('create', f'自动创建巡检对象「{obj_name}」（位置：{area}）')
 
             labels = _object_labels(obj)
             status_detail = _build_status_detail(d, labels)

@@ -37,7 +37,7 @@
             margin-bottom: 1.5rem;
         }
         .login-card label { font-size: .85rem; font-weight: 500; color: var(--text-secondary); }
-        .login-card input {
+        .login-card input:not([type="checkbox"]) {
             background: var(--bg-input);
             border: 1px solid var(--border-input);
             color: var(--text);
@@ -46,10 +46,30 @@
             font-size: .92rem;
             width: 100%;
         }
-        .login-card input:focus {
+        .login-card input:not([type="checkbox"]):focus {
             outline: none;
             border-color: var(--accent);
             box-shadow: 0 0 0 3px var(--primary-soft);
+        }
+        .remember-row {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin-top: -0.25rem;
+            margin-bottom: 1rem;
+            cursor: pointer;
+            user-select: none;
+        }
+        .remember-row input[type="checkbox"] {
+            width: 16px;
+            height: 16px;
+            accent-color: var(--accent);
+            cursor: pointer;
+            margin: 0;
+        }
+        .remember-row span {
+            font-size: 0.82rem;
+            color: var(--text-muted);
         }
         .login-card .btn-primary {
             width: 100%;
@@ -118,6 +138,10 @@
                     <label for="password" class="form-label">密码</label>
                     <input type="password" id="password" class="form-control" placeholder="输入密码">
                 </div>
+                <label class="remember-row" for="remember-me">
+                    <input type="checkbox" id="remember-me" checked>
+                    <span>记住账号</span>
+                </label>
                 <div id="login-error" class="text-danger"></div>
                 <button type="submit" class="btn btn-primary mt-2" id="login-btn">登录</button>
             </form>
@@ -126,6 +150,14 @@
     <button class="theme-toggle" id="theme-toggle" title="切换主题">🌓</button>
 
     <script>
+    // 回填上次登录的用户名
+    const savedUser = localStorage.getItem('last_login_username') || '';
+    const rememberMeBox = document.getElementById('remember-me');
+    if (savedUser) {
+        document.getElementById('username').value = savedUser;
+        document.getElementById('password').focus();
+    }
+
     document.getElementById('login-form').addEventListener('submit', async () => {
         const uname = document.getElementById('username').value.trim();
         const pw = document.getElementById('password').value;
@@ -145,6 +177,15 @@
             });
             const data = await resp.json();
             if (data.ok) {
+                if (rememberMeBox.checked) {
+                    if (uname) {
+                        localStorage.setItem('last_login_username', uname);
+                    } else {
+                        localStorage.removeItem('last_login_username');
+                    }
+                } else {
+                    localStorage.removeItem('last_login_username');
+                }
                 window.location.href = '/';
             } else {
                 err.textContent = data.error || '登录失败';

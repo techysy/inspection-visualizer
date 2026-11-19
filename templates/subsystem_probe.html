@@ -1,0 +1,266 @@
+{% extends "base.html" %}
+
+{% block title %}子系统接口探测 - 巡检数据可视化{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h1 class="mb-1">子系统接口与网络端口探测</h1>
+        <p class="text-muted mb-0">针对海康 CVR/NVR、大华、网络存储等无公开 HTTP 业务接口的专有安防设备，通过 TCP 探针检测底层服务端口活跃状态与时延</p>
+    </div>
+</div>
+
+<div class="row g-4">
+    <div class="col-lg-5">
+        <!-- 探测配置 -->
+        <div class="card mb-4">
+            <div class="card-body">
+                <h5 class="card-title mb-3">新建探测</h5>
+
+                <div class="mb-3">
+                    <label class="form-label">快速选择已有巡检对象</label>
+                    <select id="select-object" class="form-select form-select-sm">
+                        <option value="">-- 手动输入目标或选择对象 --</option>
+                        {% for obj in objects %}
+                        <option value="{{ obj.id }}" data-url="{{ obj.project_url or '' }}" data-name="{{ obj.name }}" data-loc="{{ obj.location or '' }}">
+                            {{ obj.name }}{% if obj.location %} ({{ obj.location }}){% endif %}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">设备常用预设端口模板</label>
+                    <div class="d-flex flex-wrap gap-1">
+                        <button type="button" class="btn btn-outline-secondary btn-sm btn-preset" data-preset="hikvision">海康威视 (8000,554,80)</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm btn-preset" data-preset="dahua">大华 (37777,554,80)</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm btn-preset" data-preset="storage">存储服务 (445,2049,22)</button>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">目标主机与端口</label>
+                    <textarea id="target-input" class="form-control font-monospace" rows="4" placeholder="支持格式：
+192.168.1.64:8000,554,80
+192.168.1.65:8000
+每行一个设备地址"></textarea>
+                    <small class="text-muted">多个端口用逗号隔开；未填写端口时默认 8000 (海康 SDK 端口)</small>
+                </div>
+
+                <div class="row mb-3">
+                    <div class="col-6">
+                        <label class="form-label">超时时间 (秒)</label>
+                        <input type="number" id="timeout-input" class="form-control form-control-sm" value="2.0" min="0.2" max="10" step="0.2">
+                    </div>
+                    <div class="col-6 d-flex align-items-end">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="check-auto-record">
+                            <label class="form-check-label" for="check-auto-record" style="font-size:0.85rem;">记录到选定对象</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="d-flex gap-2">
+                    <button id="btn-start-probe" class="btn btn-primary btn-sm px-3">
+                        <span id="probe-spinner" class="spinner-border spinner-border-sm me-1 d-none"></span>
+                        开始探测
+                    </button>
+                    <button id="btn-clear-results" class="btn btn-outline-secondary btn-sm">清空结果</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 常用端口对照表 -->
+        <div class="card">
+            <div class="card-body">
+                <h6 class="card-title">常见安防与监控端口参考</h6>
+                <table class="table table-sm table-borderless mb-0 text-muted" style="font-size:0.8rem;">
+                    <tbody>
+                        <tr><td><code>8000</code></td><td>海康私有 SDK 控制端口 (CVR/NVR 主通信)</td></tr>
+                        <tr><td><code>554</code></td><td>RTSP 视频流传输端口 (实时视频抓取)</td></tr>
+                        <tr><td><code>80 / 443</code></td><td>HTTP/HTTPS Web 管理及 ISAPI 协议端口</td></tr>
+                        <tr><td><code>37777</code></td><td>大华私有 TCP 监控流信令端口</td></tr>
+                        <tr><td><code>445 / 2049</code></td><td>SMB / NFS 集中存储挂载端口</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-7">
+        <!-- 探测统计汇总 -->
+        <div class="row g-3 mb-3" id="summary-cards">
+            <div class="col-4">
+                <div class="card text-center p-2">
+                    <div class="text-muted" style="font-size:0.75rem;">总探测目标</div>
+                    <div class="fs-4 fw-bold text-dark" id="stat-total">-</div>
+                </div>
+            </div>
+            <div class="col-4">
+                <div class="card text-center p-2">
+                    <div class="text-muted" style="font-size:0.75rem;">活跃端口</div>
+                    <div class="fs-4 fw-bold text-success" id="stat-active">-</div>
+                </div>
+            </div>
+            <div class="col-4">
+                <div class="card text-center p-2">
+                    <div class="text-muted" style="font-size:0.75rem;">离线 / 异常</div>
+                    <div class="fs-4 fw-bold text-danger" id="stat-offline">-</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 探测详细列表 -->
+        <div class="card">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h5 class="card-title mb-0">探测结果</h5>
+                    <span id="probe-status-text" class="text-muted" style="font-size:0.85rem;">等待执行</span>
+                </div>
+
+                <div id="results-container" style="max-height:500px;overflow-y:auto;">
+                    <div class="text-center text-muted py-5">
+                        暂无探测结果，请在左侧输入设备地址并点击「开始探测」
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    var presets = {{ presets|tojson }};
+    var selectObj = document.getElementById('select-object');
+    var targetInput = document.getElementById('target-input');
+    var timeoutInput = document.getElementById('timeout-input');
+    var checkAutoRecord = document.getElementById('check-auto-record');
+    var btnStart = document.getElementById('btn-start-probe');
+    var btnClear = document.getElementById('btn-clear-results');
+    var spinner = document.getElementById('probe-spinner');
+    var statusText = document.getElementById('probe-status-text');
+    var resultsContainer = document.getElementById('results-container');
+
+    var escHtml = function(s) {
+        return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    };
+
+    // 巡检对象切换事件
+    selectObj.addEventListener('change', function() {
+        var opt = selectObj.options[selectObj.selectedIndex];
+        var url = opt.getAttribute('data-url');
+        if (url) {
+            targetInput.value = url;
+        }
+    });
+
+    // 预设模板按钮点击
+    document.querySelectorAll('.btn-preset').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            var key = this.getAttribute('data-preset');
+            var p = presets[key];
+            if (!p) return;
+            var ports = p.ports.map(function(item) { return item.port; }).join(',');
+            var cur = targetInput.value.trim();
+            if (cur) {
+                var lines = cur.split('\n');
+                var newLines = lines.map(function(line) {
+                    var host = line.replace(/https?:\/\//, '').split('/')[0].split(':')[0].trim();
+                    return host ? host + ':' + ports : '';
+                }).filter(Boolean);
+                targetInput.value = newLines.join('\n');
+            } else {
+                targetInput.value = '192.168.1.64:' + ports;
+            }
+        });
+    });
+
+    // 清空结果
+    btnClear.addEventListener('click', function() {
+        resultsContainer.innerHTML = '<div class="text-center text-muted py-5">暂无探测结果，请在左侧输入设备地址并点击「开始探测」</div>';
+        document.getElementById('stat-total').textContent = '-';
+        document.getElementById('stat-active').textContent = '-';
+        document.getElementById('stat-offline').textContent = '-';
+        statusText.textContent = '等待执行';
+    });
+
+    // 开始探测
+    btnStart.addEventListener('click', function() {
+        var rawText = targetInput.value.trim();
+        var lines = rawText.split('\n').map(function(l){ return l.trim(); }).filter(Boolean);
+        if (!lines.length) {
+            alert('请至少输入一个目标 IP 或主机地址');
+            return;
+        }
+
+        var objId = selectObj.value ? parseInt(selectObj.value, 10) : null;
+        var timeoutVal = parseFloat(timeoutInput.value) || 2.0;
+        var autoRecord = checkAutoRecord.checked && !!objId;
+
+        btnStart.disabled = true;
+        spinner.classList.remove('d-none');
+        statusText.textContent = '正在并发探测中...';
+
+        fetch('/api/probe', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                targets: lines,
+                timeout: timeoutVal,
+                object_id: objId,
+                auto_record: autoRecord
+            })
+        }).then(function(r){ return r.json(); }).then(function(res) {
+            btnStart.disabled = false;
+            spinner.classList.add('d-none');
+
+            if (res.error) {
+                statusText.textContent = '探测失败: ' + res.error;
+                return;
+            }
+
+            var sm = res.summary || {};
+            document.getElementById('stat-total').textContent = sm.total || 0;
+            document.getElementById('stat-active').textContent = sm.active || 0;
+            document.getElementById('stat-offline').textContent = sm.offline || 0;
+
+            var extraMsg = res.record_id ? '（已自动保存至巡检记录 #' + res.record_id + '）' : '';
+            statusText.textContent = '探测完成，活跃率: ' + (sm.rate || 0) + '%' + extraMsg;
+
+            var items = res.results || [];
+            if (!items.length) {
+                resultsContainer.innerHTML = '<div class="text-center text-muted py-3">未产生有效结果</div>';
+                return;
+            }
+
+            var html = '<div class="list-group list-group-flush">';
+            items.forEach(function(item) {
+                var badgeClass = item.ok ? 'bg-success' : 'bg-danger';
+                var statusLabel = item.status_label || (item.ok ? '活跃' : '离线');
+                var latencyHtml = item.latency_ms != null ? '<span class="badge bg-light text-dark font-monospace">' + item.latency_ms + ' ms</span>' : '';
+                var errDetail = item.error ? '<div class="text-danger small mt-1">' + escHtml(item.error) + '</div>' : '';
+
+                html += '<div class="list-group-item d-flex justify-content-between align-items-center py-2 px-1">'
+                      +   '<div>'
+                      +     '<div class="fw-bold font-monospace">' + escHtml(item.target) + '</div>'
+                      +     errDetail
+                      +   '</div>'
+                      +   '<div class="d-flex align-items-center gap-2">'
+                      +     latencyHtml
+                      +     '<span class="badge ' + badgeClass + '">' + escHtml(statusLabel) + '</span>'
+                      +   '</div>'
+                      + '</div>';
+            });
+            html += '</div>';
+            resultsContainer.innerHTML = html;
+        }).catch(function(err) {
+            btnStart.disabled = false;
+            spinner.classList.add('d-none');
+            statusText.textContent = '请求异常: ' + err.message;
+        });
+    });
+})();
+</script>
+{% endblock %}
