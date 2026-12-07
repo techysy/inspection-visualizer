@@ -386,7 +386,8 @@ ADMIN_ROUTES = {'inspectors', 'inspector_add', 'inspector_edit', 'inspector_dele
                 'api_dashboard_types_add', 'api_dashboard_types_update', 'api_dashboard_types_delete',
                 'api_dashboard_types_sync', 'api_dashboard_type_sync_single',
                 'ticket_delete', 'api_ticket_assign',
-                'api_csv_watch_config', 'api_csv_watch_scan'}
+                'api_csv_watch_config', 'api_csv_watch_scan',
+                'api_csv_watch_pending_confirm', 'api_csv_watch_pending_ignore'}
 
 def _check_request_auth():
     """检查请求是否已认证（session 或请求体中的 username+password）"""
@@ -3063,6 +3064,29 @@ def api_csv_watch_scan():
     """立即扫描一次监听文件夹"""
     result = csv_watch.scan_once()
     return jsonify({'ok': True, 'result': result})
+
+
+@main.route('/api/csv-watch/pending/confirm', methods=['POST'])
+def api_csv_watch_pending_confirm():
+    """确认创建待确认的巡检对象并导入其挂起数据（id 指定单项，all=true 全部）"""
+    data = request.get_json(silent=True) or {}
+    item_id = data.get('id')
+    confirm_all = bool(data.get('all'))
+    if not item_id and not confirm_all:
+        return jsonify({'ok': False, 'error': '请指定待确认项 id 或 all=true'}), 400
+    result = csv_watch.confirm_pending(item_id=item_id, confirm_all=confirm_all)
+    return jsonify(result), (200 if result.get('ok') else 400)
+
+
+@main.route('/api/csv-watch/pending/ignore', methods=['POST'])
+def api_csv_watch_pending_ignore():
+    """忽略一条待确认创建（对应数据行不导入）"""
+    data = request.get_json(silent=True) or {}
+    item_id = data.get('id')
+    if not item_id:
+        return jsonify({'ok': False, 'error': '缺少待确认项 id'}), 400
+    result = csv_watch.ignore_pending(item_id)
+    return jsonify(result), (200 if result.get('ok') else 404)
 
 
 # ──────────────────────── 子系统端口探测 ────────────────────────

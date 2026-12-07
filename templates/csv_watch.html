@@ -67,6 +67,10 @@
                     <label class="form-check-label" for="cfg-auto-create" style="font-size:0.85rem">区域无匹配时自动创建对象</label>
                 </div>
                 <div class="form-check form-switch mb-3">
+                    <input class="form-check-input" type="checkbox" id="cfg-confirm-create">
+                    <label class="form-check-label" for="cfg-confirm-create" style="font-size:0.85rem">自动创建前需人工确认<small class="d-block text-muted" style="font-size:0.75rem;">无匹配区域先挂入「待确认创建」，在本页确认后才建对象并导入</small></label>
+                </div>
+                <div class="form-check form-switch mb-3">
                     <input class="form-check-input" type="checkbox" id="cfg-enabled">
                     <label class="form-check-label" for="cfg-enabled">启用监听（保存后立即生效，无需重启服务）</label>
                 </div>
@@ -81,6 +85,21 @@
     </div>
 
     <div class="col-lg-7">
+        <!-- 待确认创建 -->
+        <div class="card mb-3" id="confirm-card" style="display:none;border-color:var(--warning,#f59e0b);">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <h5 class="card-title mb-0">⏳ 待确认创建<span id="confirm-count" class="badge bg-warning text-dark ms-2">0</span></h5>
+                    <div class="d-flex gap-2 align-items-center">
+                        <span id="confirm-status" class="import-status"></span>
+                        <button id="btn-confirm-all" class="btn btn-sm btn-success">全部确认创建</button>
+                    </div>
+                </div>
+                <p class="text-muted mb-2" style="font-size:0.8rem;">以下区域在 CSV 中无匹配对象且开启了确认提醒。确认后按提案名称创建对象并导入对应数据行；忽略则该批数据不导入。</p>
+                <div id="confirm-list" style="max-height:300px;overflow:auto;"></div>
+            </div>
+        </div>
+
         <!-- 最近事件 -->
         <div class="card mb-3">
             <div class="card-body">
@@ -143,6 +162,8 @@
             document.getElementById('st-interval').textContent = (st.config.interval || 15) + ' 秒';
             document.getElementById('st-last-scan').textContent = st.last_scan_at || '尚未扫描';
 
+            renderConfirmList(st.pending_confirmations || []);
+
             var pending = st.pending_files || [];
             document.getElementById('st-pending').textContent = pending.length + ' 个';
             var pl = document.getElementById('pending-list');
@@ -162,7 +183,7 @@
             if (!events.length) {
                 el.innerHTML = '<div class="text-muted">暂无活动</div>';
             } else {
-                var colorMap = { import: 'text-success', error: 'text-danger', create: 'text-primary', skip: 'text-muted', warn: 'text-warning' };
+                var colorMap = { import: 'text-success', error: 'text-danger', create: 'text-primary', skip: 'text-muted', warn: 'text-warning', pending: 'text-warning' };
                 el.innerHTML = events.map(function(e) {
                     return '<div class="border-bottom py-1" style="font-size:0.8rem;">'
                         + '<span class="text-muted me-2">' + escHtml(e.at) + '</span>'
@@ -190,10 +211,86 @@
             document.getElementById('cfg-dtype').value = c.device_type || '监控';
             document.getElementById('cfg-obj-name').value = c.object_name || '';
             document.getElementById('cfg-auto-create').checked = !!c.auto_create_objects;
+            document.getElementById('cfg-confirm-create').checked = !!c.confirm_create_objects;
             document.getElementById('cfg-enabled').checked = !!c.enabled;
             document.getElementById('cfg-move').checked = !!c.move_processed;
         });
     }
+
+    // ── 待确认创建 ──
+    function renderConfirmList(items) {
+        var card = document.getElementById('confirm-card');
+        var list = document.getElementById('confirm-list');
+        document.getElementById('confirm-count').textContent = items.length;
+        if (!items.length) {
+            card.style.display = 'none';
+            list.innerHTML = '';
+            return;
+        }
+        card.style.display = '';
+        list.innerHTML = items.map(function(it) {
+            return '<div class="d-flex justify-content-between align-items-center border-bottom py-2" style="font-size:0.85rem;">'
+                + '<div class="me-2" style="min-width:0;">'
+                + '<div><strong>' + escHtml(it.area) + '</strong>'
+                + '<span class="text-muted ms-2" style="font-size:0.75rem;">对象名：' + escHtml(it.obj_name) + ' · 类型：' + escHtml(it.device_type) + '</span></div>'
+                + '<div class="text-muted" style="font-size:0.75rem;">数据日期 ' + escHtml(it.date) + ' · ' + (it.rows ? it.rows.length : 0) + ' 行待导入 · 入队 ' + escHtml(it.queued_at || '') + '</div>'
+                + '</div>'
+                + '<div class="d-flex gap-1 flex-shrink-0">'
+                + '<button class="btn btn-sm btn-success py-0 px-2" onclick="confirmPending(\'' + escHtml(it.id) + '\')">确认创建</button>'
+                + '<button class="btn btn-sm btn-outline-secondary py-0 px-2" onclick="ignorePending(\'' + escHtml(it.id) + '\')">忽略</button>'
+                + '</div></div>';
+        }).join('');
+    }
+
+    function confirmPending(id) {
+        var st = document.getElementById('confirm-status');
+        st.textContent = '创建中...';
+        fetch('/api/csv-watch/pending/confirm', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ id: id })
+        }).then(function(r){ return r.json(); }).then(function(d) {
+            if (d.ok) {
+                st.textContent = '已创建（导入 ' + d.imported + ' 条，新建 ' + d.created + ' 个对象）';
+                if (d.skipped_dup) st.textContent += '，重复跳过 ' + d.skipped_dup;
+            } else {
+                st.textContent = d.error || '创建失败';
+            }
+            loadStatus();
+            setTimeout(function(){ st.textContent = ''; }, 5000);
+        }).catch(function() { st.textContent = '请求失败'; });
+    }
+
+    function ignorePending(id) {
+        if (!window.confirm('确定忽略该区域？对应的 CSV 数据行将不会导入。')) return;
+        fetch('/api/csv-watch/pending/ignore', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ id: id })
+        }).then(function(r){ return r.json(); }).then(function(d) {
+            if (!d.ok) alert(d.error || '操作失败');
+            loadStatus();
+        });
+    }
+
+    document.getElementById('btn-confirm-all').addEventListener('click', function() {
+        if (!window.confirm('确定全部确认创建？将为所有待确认区域创建对象并导入数据。')) return;
+        var st = document.getElementById('confirm-status');
+        st.textContent = '创建中...';
+        fetch('/api/csv-watch/pending/confirm', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ all: true })
+        }).then(function(r){ return r.json(); }).then(function(d) {
+            if (d.ok) {
+                st.textContent = '全部完成（导入 ' + d.imported + ' 条，新建 ' + d.created + ' 个对象）';
+            } else {
+                st.textContent = d.error || '创建失败';
+            }
+            loadStatus();
+            setTimeout(function(){ st.textContent = ''; }, 6000);
+        }).catch(function() { st.textContent = '请求失败'; });
+    });
 
     document.getElementById('btn-save').addEventListener('click', function() {
         var payload = {
@@ -203,6 +300,7 @@
             device_type: document.getElementById('cfg-dtype').value.trim() || '监控',
             object_name: document.getElementById('cfg-obj-name').value.trim(),
             auto_create_objects: document.getElementById('cfg-auto-create').checked,
+            confirm_create_objects: document.getElementById('cfg-confirm-create').checked,
             enabled: document.getElementById('cfg-enabled').checked,
             move_processed: document.getElementById('cfg-move').checked
         };

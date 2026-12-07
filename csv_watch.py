@@ -25,6 +25,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -35,6 +36,7 @@ logger = logging.getLogger('csv_watch')
 
 CONFIG_PATH = data_file('csv_watch.json')
 STATE_PATH = data_file('csv_watch_state.json')
+PENDING_PATH = data_file('csv_watch_pending.json')
 
 # 状态文件最多保留的已处理文件记录数
 MAX_PROCESSED_RECORDS = 200
@@ -42,6 +44,8 @@ MAX_PROCESSED_RECORDS = 200
 MAX_EVENTS = 50
 # 文件大小/mtime 稳定所需的最少扫描次数
 STABLE_CHECKS = 2
+# 待确认创建队列最多保留的区域项数（超出丢弃最旧）
+MAX_PENDING_ITEMS = 200
 
 DEFAULT_CONFIG = {
     'enabled': False,
@@ -49,6 +53,7 @@ DEFAULT_CONFIG = {
     'interval': 15,               # 扫描间隔（秒）
     'file_pattern': '*.csv',      # 只处理匹配的文件（支持通配符）
     'auto_create_objects': True,  # 区域无匹配对象时自动创建
+    'confirm_create_objects': False,  # 自动创建前需人工确认（无匹配区域挂入待确认队列）
     'object_name': '',            # 自动创建对象时的系统名称（留空则默认使用区域名称）
     'device_type': '监控',         # 自动创建对象时的类型
     'move_processed': True,       # 导入后把文件移入 processed/ 子目录
@@ -111,6 +116,7 @@ def save_config(cfg):
     clean['enabled'] = bool(clean['enabled'])
     clean['watch_dir'] = str(clean['watch_dir'] or '').strip()
     clean['auto_create_objects'] = bool(clean['auto_create_objects'])
+    clean['confirm_create_objects'] = bool(clean['confirm_create_objects'])
     clean['object_name'] = str(clean.get('object_name') or '').strip()
     clean['device_type'] = str(clean.get('device_type') or DEFAULT_CONFIG['device_type']).strip()
     clean['move_processed'] = bool(clean['move_processed'])
@@ -386,7 +392,7 @@ def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
         _sync_virtual_metrics_for_dtype,
     )
 
-    imported = created = skipped_dup = 0
+    imported = created = skipped_dup = queued = 0
     session = SessionLocal()
     try:
         all_objects = session.query(InspectionObject).filter_by(status='active').all()
@@ -421,6 +427,7 @@ def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
                 matched_map[idx] = obj
 
         synced_dtypes = set()
+        pending_groups = {}   # 确认模式下挂起的无匹配区域
         for idx, d in enumerate(parsed):
             area = d.get('area', '')
             if not area:
@@ -432,6 +439,12 @@ def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
             if not obj:
                 if not cfg.get('auto_create_objects', True):
                     _add_event('skip', f"区域「{area}」无匹配对象，跳过（未开启自动创建）")
+                    continue
+                if cfg.get('confirm_create_objects'):
+                    # 确认模式：不直接建对象，挂入待确认队列（匹配行不受影响）
+                    key = (aliases.get(area, area) or area).strip().lower()
+                    g = pending_groups.setdefault(key, {'area': area, 'rows': []})
+                    g['rows'].append({'data': d, 'ts': file_timestamp.isoformat(), 'source': source_name})
                     continue
                 # 用户自定义系统名称配置，未配置时回退为区域名称
                 custom_name = (cfg.get('object_name') or '').strip()
@@ -491,12 +504,141 @@ def import_aggregated_rows(parsed, source_name, file_timestamp, cfg):
             ))
             imported += 1
         session.commit()
+        if pending_groups:
+            queued = _queue_pending(pending_groups, file_timestamp, cfg)
     except Exception as e:
         session.rollback()
         raise
     finally:
         session.close()
-    return {'imported': imported, 'created': created, 'skipped_dup': skipped_dup}
+    return {'imported': imported, 'created': created, 'skipped_dup': skipped_dup, 'pending': queued}
+
+
+# ---------------------------------------------------------------- 待确认创建
+
+def _queue_pending(groups, file_timestamp, cfg):
+    """把确认模式下无匹配对象的区域写入待确认队列（持久化，重启不丢）。
+    按 区域+日期 合并；同一行（数据+时间戳+来源文件）不重复入队。
+    """
+    day = file_timestamp.date().isoformat()
+    custom_name = (cfg.get('object_name') or '').strip()
+    dtype = cfg.get('device_type') or DEFAULT_CONFIG['device_type']
+    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    queued = 0
+    messages = []
+    with _lock:
+        items = _load_json(PENDING_PATH, [])
+        items = [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+        for key, g in groups.items():
+            item = next((it for it in items
+                         if it.get('area_key') == key and it.get('date') == day), None)
+            if item is None:
+                item = {
+                    'id': uuid.uuid4().hex[:12],
+                    'area': g['area'],
+                    'area_key': key,
+                    'date': day,
+                    'obj_name': custom_name or g['area'],
+                    'device_type': dtype,
+                    'rows': [],
+                    'queued_at': now_str,
+                }
+                items.append(item)
+            seen = {(json.dumps(r.get('data'), ensure_ascii=False, sort_keys=True),
+                     r.get('ts'), r.get('source')) for r in item.get('rows', [])}
+            added = 0
+            for r in g['rows']:
+                sig = (json.dumps(r.get('data'), ensure_ascii=False, sort_keys=True),
+                       r.get('ts'), r.get('source'))
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                item.setdefault('rows', []).append(r)
+                added += 1
+            if added:
+                item['updated_at'] = now_str
+                queued += added
+                messages.append(f"区域「{g['area']}」无匹配对象，{added} 行待确认创建")
+        if len(items) > MAX_PENDING_ITEMS:
+            dropped = len(items) - MAX_PENDING_ITEMS
+            del items[:dropped]
+            messages.append(f'待确认队列超出上限 {MAX_PENDING_ITEMS}，丢弃最旧 {dropped} 项')
+        _save_json(PENDING_PATH, items)
+    for msg in messages:
+        _add_event('pending', msg)
+    return queued
+
+
+def confirm_pending(item_id=None, confirm_all=False):
+    """确认创建：为待确认区域建对象并导入其挂起的数据行。
+    若期间对象已被手工创建/改名命中，则直接匹配导入，不建重复对象。
+    """
+    with _lock:
+        items = _load_json(PENDING_PATH, [])
+        items = [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+        if confirm_all:
+            chosen = items
+            rest = []
+        else:
+            chosen = [it for it in items if it.get('id') == item_id]
+            chosen_ids = {it.get('id') for it in chosen}
+            rest = [it for it in items if it.get('id') not in chosen_ids]
+        if not chosen:
+            return {'ok': False, 'error': '待确认项不存在或已处理'}
+        _save_json(PENDING_PATH, rest)
+
+    totals = {'imported': 0, 'created': 0, 'skipped_dup': 0}
+    errors = []
+    failed = []
+    for it in chosen:
+        # 用入队时的名称/类型提案；强制走创建路径（不再二次挂起）
+        cfg = dict(load_config())
+        cfg['auto_create_objects'] = True
+        cfg['confirm_create_objects'] = False
+        cfg['object_name'] = it.get('obj_name') or it.get('area') or ''
+        cfg['device_type'] = it.get('device_type') or DEFAULT_CONFIG['device_type']
+        groups = {}
+        for r in it.get('rows', []):
+            groups.setdefault((r.get('ts'), r.get('source')), []).append(r)
+        try:
+            for (ts, source), rows in groups.items():
+                st = import_aggregated_rows(
+                    [r['data'] for r in rows],
+                    source or '待确认导入',
+                    datetime.fromisoformat(ts),
+                    cfg,
+                )
+                for k in totals:
+                    totals[k] += st.get(k, 0)
+        except Exception as e:
+            logger.exception(f'待确认创建失败: {e}')
+            errors.append(f"「{it.get('area')}」{e}")
+            failed.append(it)
+    if failed:
+        # 导入失败的项放回队列，避免数据丢失（已入库的行有按天去重保护）
+        with _lock:
+            items = _load_json(PENDING_PATH, [])
+            items = [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+            items.extend(failed)
+            _save_json(PENDING_PATH, items)
+    if errors:
+        return {'ok': False, 'error': '；'.join(errors), **totals}
+    _add_event('import', f"待确认创建完成：导入 {totals['imported']} 条记录（新建对象 {totals['created']}）")
+    return {'ok': True, 'confirmed': len(chosen), **totals}
+
+
+def ignore_pending(item_id):
+    """忽略一条待确认创建（对应数据行不导入）"""
+    with _lock:
+        items = _load_json(PENDING_PATH, [])
+        items = [it for it in items if isinstance(it, dict)] if isinstance(items, list) else []
+        target = next((it for it in items if it.get('id') == item_id), None)
+        if target is None:
+            return {'ok': False, 'error': '待确认项不存在或已处理'}
+        items = [it for it in items if it is not target]
+        _save_json(PENDING_PATH, items)
+    _add_event('skip', f"已忽略待确认区域「{target.get('area')}」（{len(target.get('rows', []))} 行不导入）")
+    return {'ok': True}
 
 
 # ---------------------------------------------------------------- 扫描
@@ -519,7 +661,7 @@ def _list_candidate_files(cfg):
 def scan_once():
     """执行一轮扫描：导入稳定的新文件。返回 {scanned, imported, created, skipped_dup, errors}"""
     cfg = load_config()
-    result = {'scanned': 0, 'imported': 0, 'created': 0, 'skipped_dup': 0, 'errors': 0, 'files': []}
+    result = {'scanned': 0, 'imported': 0, 'created': 0, 'skipped_dup': 0, 'pending': 0, 'errors': 0, 'files': []}
     if not cfg.get('enabled') and not cfg.get('watch_dir'):
         return result
 
@@ -564,12 +706,17 @@ def scan_once():
             result['imported'] += stats['imported']
             result['created'] += stats['created']
             result['skipped_dup'] += stats['skipped_dup']
+            result['pending'] += stats.get('pending', 0)
             result['files'].append({'name': path.name, **stats})
-            _add_event(
-                'import',
-                f"已导入 {path.name}：{stats['imported']} 条记录"
-                f"（新建对象 {stats['created']}，重复跳过 {stats['skipped_dup']}）",
-            )
+            if stats.get('pending') and not stats['imported']:
+                _add_event('import', f"已解析 {path.name}：{stats['pending']} 行待确认创建对象")
+            else:
+                extra = f"，待确认 {stats['pending']}" if stats.get('pending') else ''
+                _add_event(
+                    'import',
+                    f"已导入 {path.name}：{stats['imported']} 条记录"
+                    f"（新建对象 {stats['created']}，重复跳过 {stats['skipped_dup']}{extra}）",
+                )
             _finish_file(path, watch_dir, cfg, state, key, stats, timestamp, error=None)
         except Exception as e:
             result['errors'] += 1
@@ -645,6 +792,9 @@ def get_status():
     """给状态 API 用的运行时信息"""
     cfg = load_config()
     state = _load_json(STATE_PATH, {'processed': []})
+    pending_confirm = _load_json(PENDING_PATH, [])
+    if not isinstance(pending_confirm, list):
+        pending_confirm = []
     watch_dir = Path(cfg.get('watch_dir') or '')
     with _lock:
         pending_stable = {k: v[2] for k, v in _stable_files.items()}
@@ -671,6 +821,8 @@ def get_status():
         'last_scan_at': state.get('last_scan_at'),
         'processed_count': len(state.get('processed', [])),
         'processed_recent': list(reversed(state.get('processed', [])[-20:])),
+        'pending_confirmations': pending_confirm,
+        'pending_confirm_count': len(pending_confirm),
         'pending_files': pending,
         'stability_checks': pending_stable,
         'events': list(_events),

@@ -4,7 +4,7 @@
 
 **IT运维巡检数据可视化 · 基于 OCR 截图识别的巡检记录管理工具：粘贴或框选巡检表单/仪表盘截图，自动提取指标并匹配巡检对象，记录结果并展示趋势图表**
 
-[![Version](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-3.8.0-2563eb)](ChangeLog.md)
+[![Version](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-3.8.1-2563eb)](ChangeLog.md)
 [![npm](https://img.shields.io/npm/v/@techysy/inspection-visualizer?label=npm&color=cb3837)](https://www.npmjs.com/package/@techysy/inspection-visualizer)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-339933?logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Flask-3.x-000000?logo=flask)](https://flask.palletsprojects.com/)
