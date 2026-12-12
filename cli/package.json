@@ -3,8 +3,8 @@
   "version": "1.0.5",
   "description": "巡检数据可视化 CLI — 托盘管理的 OCR 巡检记录服务(Tray-managed inspection dashboard)",
   "bin": {
-    "inspection-visualizer": "./cli.js",
-    "iv": "./cli.js"
+    "inspection-visualizer": "cli.js",
+    "iv": "cli.js"
   },
   "files": [
     "cli.js",
@@ -39,7 +39,7 @@
   "author": "techysy",
   "repository": {
     "type": "git",
-    "url": "https://github.com/techysy/inspection-visualizer.git",
+    "url": "git+https://github.com/techysy/inspection-visualizer.git",
     "directory": "cli"
   },
   "comment_postinstall": "`|| exit 0` 是刻意的:该钩子只做环境检查与提示,失败不应中断整个 npm 安装(例如 Windows npm 对 WSL 路径运行时 cmd 无法 cd 到 UNC 目录会回退 C:\\Windows,此时 hooks/postinstall.js 根本找不到)。真正的运行时供给(venv + pip)在首次 `iv start` 时执行并可重试。",
